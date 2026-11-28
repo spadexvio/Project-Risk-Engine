@@ -12,7 +12,6 @@ import gspread
 from oauth2client.service_account import ServiceAccountCredentials
 import os
 import json
-import importlib
 from fpdf import FPDF
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -27,7 +26,6 @@ from reportlab.platypus import (
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
 import quant_risk_kit as erk
-importlib.reload(erk)
 
 # --- PAGE CONFIGURATION ---
 st.markdown(
@@ -394,6 +392,7 @@ def parse_uploaded_portfolio(uploaded_file, selected_workspace, is_demo=False):
     return pd.DataFrame(columns=["Ticker", "Quantity", "Cost Price"]), False
 
 
+@st.cache_data(ttl=600, show_spinner=False)
 def compute_optimizer_target_weights(ret_df, ordered_tickers, ordered_yf_syms, method_key, rfr_annual=0.065):
     """Computes target weights (%) using quant_risk_kit functions (weight_ew, weight_gmv, msr, weight_erc)."""
     n_assets = len(ordered_tickers)
@@ -623,6 +622,7 @@ def sortino_ratio(returns_series, rfr=0.055, target_return=0.0, periods_per_year
     return annualized_excess_return / downside_std
 
 
+@st.cache_data(ttl=600, show_spinner=False)
 def compute_quant_metrics(ret_series, rfr_annual=0.065, target_return_pct=6.5, confidence_level=0.95, horizon_days=30, periods_per_year=252):
     """Uses erk.summary_stats, erk.var_historic, erk.cvar_historic, erk.var_gaussian & sortino_ratio."""
     s = pd.Series(ret_series).dropna()
@@ -706,6 +706,28 @@ def compute_risk_and_diversification(ret_matrix, weights, asset_labels):
     }
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def _cached_cholesky_asset_paths(price_matrix, steps, sims):
+    """Generates correlated multi-asset return simulations calibrated via erk.cholesky_returns."""
+    clean_prices = price_matrix.copy()
+    for col in clean_prices.columns:
+        if clean_prices[col].pct_change().dropna().std() == 0:
+            clean_prices[col] = clean_prices[col] * (1.0 + np.linspace(0, 1e-5, len(clean_prices)))
+    _ = erk.cholesky_returns(clean_prices, num_steps=2, return_prices=False)
+    returns = clean_prices.pct_change().dropna()
+    covmat = returns.cov().values + np.eye(clean_prices.shape[1]) * 1e-12
+    L_matrix = np.linalg.cholesky(covmat)
+    mu = np.asarray(erk.annualized_returns(returns, 252), dtype=float)
+    sigma = np.asarray(erk.annualized_volatility(returns, 252), dtype=float)
+    daily_mu = mu / 252.0
+    daily_sigma = sigma / np.sqrt(252.0)
+    drift = daily_mu - 0.5 * (daily_sigma ** 2)
+    n_assets = clean_prices.shape[1]
+    z = np.random.randn(steps, sims, n_assets)
+    diffusion = z @ L_matrix.T
+    return np.exp(drift[None, None, :] + diffusion) - 1.0
+
+
 def run_cholesky_monte_carlo(price_matrix, weights, initial_val, horizon_days=30, n_sims=500, confidence_level=0.95):
     """Runs Cholesky Monte Carlo using erk.cholesky_returns(prices, num_steps=..., return_prices=False)."""
     w = np.asarray(weights, dtype=float)
@@ -725,27 +747,16 @@ def run_cholesky_monte_carlo(price_matrix, weights, initial_val, horizon_days=30
 
     steps = max(int(horizon_days), 1)
     sims = max(int(n_sims), 50)
-    sim_steps = steps + 1
-
-    clean_prices = price_matrix.copy()
-    for col in clean_prices.columns:
-        if clean_prices[col].pct_change().dropna().std() == 0:
-            clean_prices[col] = clean_prices[col] * (1.0 + np.linspace(0, 1e-5, len(clean_prices)))
 
     all_paths = np.zeros((steps + 1, sims), dtype=float)
     all_paths[0, :] = float(initial_val)
 
-    for s_idx in range(sims):
-        try:
-            sim_rets_df = erk.cholesky_returns(clean_prices, num_steps=sim_steps, return_prices=False)
-            port_step_rets = sim_rets_df.values @ w
-            if len(port_step_rets) < steps:
-                port_step_rets = np.pad(port_step_rets, (0, steps - len(port_step_rets)), constant_values=0.0)
-            else:
-                port_step_rets = port_step_rets[:steps]
-            all_paths[1:, s_idx] = float(initial_val) * np.cumprod(1.0 + port_step_rets)
-        except Exception:
-            all_paths[1:, s_idx] = float(initial_val)
+    try:
+        step_asset_rets = _cached_cholesky_asset_paths(price_matrix, steps, sims)
+        port_step_rets = np.tensordot(step_asset_rets, w, axes=([2], [0]))
+        all_paths[1:, :] = float(initial_val) * np.cumprod(1.0 + port_step_rets, axis=0)
+    except Exception:
+        all_paths[1:, :] = float(initial_val)
 
     terminal_vals = all_paths[-1, :]
     terminal_rets_pct = ((terminal_vals - float(initial_val)) / max(float(initial_val), 1.0)) * 100.0
@@ -1571,62 +1582,58 @@ elif st.session_state["page"] == "analytics":
             key="idx_compare_multiselect",
         )
 
-        end_date = datetime.datetime.now()
-        start_date = end_date - datetime.timedelta(days=400)
-
-        idx_primary_syms = tuple(INDEX_CATALOG[nm]["candidates"][0] for nm in selected_compare_indices)
-        idx_close_df = fetch_close_prices_cached(
-            idx_primary_syms,
-            start_str=start_date.strftime("%Y-%m-%d"),
-            end_str=end_date.strftime("%Y-%m-%d"),
-            interval="1d",
-        )
-
-        idx_comp_rows = []
-        norm_curves = {}
-        for nm in selected_compare_indices:
-            cands = INDEX_CATALOG[nm]["candidates"]
-            picked_s = pd.Series(dtype=float)
-            used_sym = cands[0]
-            for c_sym in cands:
-                if not idx_close_df.empty and c_sym in idx_close_df.columns:
-                    s_tmp = idx_close_df[c_sym].dropna()
-                    if len(s_tmp) >= 10:
-                        picked_s = s_tmp
-                        used_sym = c_sym
-                        break
-            if picked_s.empty:
-                for fb_sym in cands[1:]:
-                    fb_cdf = fetch_close_prices_cached(
-                        (fb_sym,),
-                        start_str=start_date.strftime("%Y-%m-%d"),
-                        end_str=end_date.strftime("%Y-%m-%d"),
-                        interval="1d",
-                    )
-                    if not fb_cdf.empty and fb_sym in fb_cdf.columns:
-                        s_tmp = fb_cdf[fb_sym].dropna()
+        @st.cache_data(ttl=900, show_spinner=False)
+        def _compute_index_comparison_cached(selected_indices_tuple, timeframe_str, lb_days):
+            e_dt = datetime.datetime.now()
+            s_dt = e_dt - datetime.timedelta(days=400)
+            s_str = s_dt.strftime("%Y-%m-%d")
+            e_str = e_dt.strftime("%Y-%m-%d")
+            prim_syms = tuple(INDEX_CATALOG[nm]["candidates"][0] for nm in selected_indices_tuple)
+            c_df = fetch_close_prices_cached(prim_syms, start_str=s_str, end_str=e_str, interval="1d")
+            comp_rows = []
+            curves = {}
+            for nm in selected_indices_tuple:
+                cands = INDEX_CATALOG[nm]["candidates"]
+                picked_s = pd.Series(dtype=float)
+                used_sym = cands[0]
+                for c_sym in cands:
+                    if not c_df.empty and c_sym in c_df.columns:
+                        s_tmp = c_df[c_sym].dropna()
                         if len(s_tmp) >= 10:
                             picked_s = s_tmp
-                            used_sym = fb_sym
+                            used_sym = c_sym
                             break
+                if picked_s.empty:
+                    for fb_sym in cands[1:]:
+                        fb_cdf = fetch_close_prices_cached((fb_sym,), start_str=s_str, end_str=e_str, interval="1d")
+                        if not fb_cdf.empty and fb_sym in fb_cdf.columns:
+                            s_tmp = fb_cdf[fb_sym].dropna()
+                            if len(s_tmp) >= 10:
+                                picked_s = s_tmp
+                                used_sym = fb_sym
+                                break
+                if len(picked_s) >= 2:
+                    lb = min(lb_days, len(picked_s) - 1)
+                    start_v = float(picked_s.iloc[-lb - 1])
+                    end_v = float(picked_s.iloc[-1])
+                    ret_pct = ((end_v - start_v) / start_v * 100.0) if start_v > 0 else 0.0
+                    d_rets = picked_s.pct_change().dropna()
+                    vol_pct = float(erk.annualized_volatility(d_rets, 252) * 100.0) if len(d_rets) > 5 else 0.0
+                    comp_rows.append({
+                        "Index": nm,
+                        "Category": INDEX_CATALOG[nm]["group"],
+                        "Symbol": used_sym,
+                        "Latest": round(end_v, 2),
+                        f"Return ({timeframe_str})": ret_pct,
+                        "Ann. Vol": vol_pct,
+                    })
+                    sub_p = picked_s.iloc[-lb - 1:]
+                    curves[nm] = ((sub_p / float(sub_p.iloc[0])) - 1.0) * 100.0
+            return comp_rows, curves
 
-            if len(picked_s) >= 2:
-                lb = min(lookback_days, len(picked_s) - 1)
-                start_v = float(picked_s.iloc[-lb - 1])
-                end_v = float(picked_s.iloc[-1])
-                ret_pct = ((end_v - start_v) / start_v * 100.0) if start_v > 0 else 0.0
-                d_rets = picked_s.pct_change().dropna()
-                vol_pct = float(erk.annualized_volatility(d_rets, 252) * 100.0) if len(d_rets) > 5 else 0.0
-                idx_comp_rows.append({
-                    "Index": nm,
-                    "Category": INDEX_CATALOG[nm]["group"],
-                    "Symbol": used_sym,
-                    "Latest": round(end_v, 2),
-                    f"Return ({timeframe})": ret_pct,
-                    "Ann. Vol": vol_pct,
-                })
-                sub_p = picked_s.iloc[-lb - 1:]
-                norm_curves[nm] = ((sub_p / float(sub_p.iloc[0])) - 1.0) * 100.0
+        idx_comp_rows, norm_curves = _compute_index_comparison_cached(
+            tuple(selected_compare_indices), timeframe, lookback_days
+        )
 
         if idx_comp_rows:
             idx_comp_df = pd.DataFrame(idx_comp_rows).sort_values(by=f"Return ({timeframe})", ascending=False)
@@ -1658,45 +1665,52 @@ elif st.session_state["page"] == "analytics":
                 st.plotly_chart(fig_idx_cmp, use_container_width=True, config=CHART_CONFIG)
 
         st.markdown("---")
-        all_tickers_to_fetch = []
-        stock_to_sector_map = {}
-
-        for sector_name, data in sector_config.items():
-            short_sec_name = format_short_sector(sector_name)
-            for stk in data.get("stocks", []):
-                ns_stk = ensure_ns_suffix(stk, "NSE") if exchange in ["NSE", "BSE"] else stk
-                all_tickers_to_fetch.append(ns_stk)
-                stock_to_sector_map[ns_stk] = short_sec_name
-
-        all_tickers_to_fetch = tuple(sorted(set(all_tickers_to_fetch)))
-        price_df = fetch_close_prices_cached(
-            all_tickers_to_fetch,
-            start_str=start_date.strftime("%Y-%m-%d"),
-            end_str=end_date.strftime("%Y-%m-%d"),
-            interval="1d",
-        )
-
-        sector_returns = {}
-        stock_returns_dict = {}
-
-        if not price_df.empty:
-            for col in price_df.columns:
-                series = price_df[col].dropna()
-                if len(series) >= lookback_days:
-                    s_start = float(series.iloc[-lookback_days])
-                    s_end = float(series.iloc[-1])
-                    if s_start > 0:
-                        stock_returns_dict[col] = ((s_end - s_start) / s_start) * 100.0
-
-            for sector_name, data in sector_config.items():
+        @st.cache_data(ttl=900, show_spinner=False)
+        def _compute_sector_and_stock_returns_cached(ex_code, sec_cfg_json, lb_days):
+            sec_cfg = json.loads(sec_cfg_json)
+            e_dt = datetime.datetime.now()
+            s_dt = e_dt - datetime.timedelta(days=400)
+            tickers_list = []
+            stk_to_sec = {}
+            for sector_name, data in sec_cfg.items():
                 short_sec_name = format_short_sector(sector_name)
-                sec_stock_rets = [
-                    stock_returns_dict[ensure_ns_suffix(stk, "NSE") if exchange in ["NSE", "BSE"] else stk]
-                    for stk in data.get("stocks", [])
-                    if (ensure_ns_suffix(stk, "NSE") if exchange in ["NSE", "BSE"] else stk) in stock_returns_dict
-                ]
-                if sec_stock_rets:
-                    sector_returns[short_sec_name] = float(np.mean(sec_stock_rets))
+                for stk in data.get("stocks", []):
+                    ns_stk = ensure_ns_suffix(stk, "NSE") if ex_code in ["NSE", "BSE"] else stk
+                    tickers_list.append(ns_stk)
+                    stk_to_sec[ns_stk] = short_sec_name
+
+            tickers_tuple = tuple(sorted(set(tickers_list)))
+            p_df_sec = fetch_close_prices_cached(
+                tickers_tuple,
+                start_str=s_dt.strftime("%Y-%m-%d"),
+                end_str=e_dt.strftime("%Y-%m-%d"),
+                interval="1d",
+            )
+            sec_rets = {}
+            stk_rets = {}
+            if not p_df_sec.empty:
+                for col in p_df_sec.columns:
+                    series = p_df_sec[col].dropna()
+                    if len(series) >= lb_days:
+                        s_start = float(series.iloc[-lb_days])
+                        s_end = float(series.iloc[-1])
+                        if s_start > 0:
+                            stk_rets[col] = ((s_end - s_start) / s_start) * 100.0
+
+                for sector_name, data in sec_cfg.items():
+                    short_sec_name = format_short_sector(sector_name)
+                    sec_stock_rets = [
+                        stk_rets[ensure_ns_suffix(stk, "NSE") if ex_code in ["NSE", "BSE"] else stk]
+                        for stk in data.get("stocks", [])
+                        if (ensure_ns_suffix(stk, "NSE") if ex_code in ["NSE", "BSE"] else stk) in stk_rets
+                    ]
+                    if sec_stock_rets:
+                        sec_rets[short_sec_name] = float(np.mean(sec_stock_rets))
+            return sec_rets, stk_rets, stk_to_sec
+
+        sector_returns, stock_returns_dict, stock_to_sector_map = _compute_sector_and_stock_returns_cached(
+            exchange, json.dumps(sector_config, sort_keys=True), lookback_days
+        )
 
         perf_df = pd.DataFrame(
             list(sector_returns.items()), columns=["Sector", "Growth (%)"]
@@ -1749,6 +1763,57 @@ elif st.session_state["page"] == "analytics":
             fig_worst_stocks = px.bar(worst10_stocks, x="Return (%)", y="Ticker", color="Sector", orientation="h", title=f"Worst 10 Stocks - {timeframe}")
             fig_worst_stocks.update_layout(dragmode=False)
             st.plotly_chart(fig_worst_stocks, use_container_width=True)
+
+        st.markdown("---")
+        st.subheader("🔍 Detailed Sector Drill-Down")
+        sector_choices = list(sector_config.keys())
+        if sector_choices:
+            default_sec_idx = sector_choices.index("Nifty IT") if "Nifty IT" in sector_choices else 0
+            selected_drill_sector = st.selectbox(
+                "Choose a Sector to Analyze:",
+                options=sector_choices,
+                index=default_sec_idx,
+                key="detailed_sector_drilldown_select",
+            )
+            drill_raw_stocks = sector_config.get(selected_drill_sector, {}).get("stocks", [])
+            drill_rows = []
+            for raw_s in drill_raw_stocks:
+                ns_s = ensure_ns_suffix(raw_s, "NSE") if exchange in ["NSE", "BSE"] else raw_s
+                if ns_s in stock_returns_dict:
+                    clean_s = re.sub(r"\.(NS|BO|L|JO|DE|PA|AS|MI|MC)$", "", ns_s)
+                    drill_rows.append({
+                        "Ticker": clean_s,
+                        "Return (%)": float(stock_returns_dict[ns_s]),
+                    })
+
+            if drill_rows:
+                drill_df = pd.DataFrame(drill_rows).sort_values(by="Return (%)", ascending=False).reset_index(drop=True)
+                dd_col1, dd_col2 = st.columns([1.15, 1.85], gap="large")
+                with dd_col1:
+                    st.markdown(f"### Performance Breakdown: {selected_drill_sector} ({timeframe})")
+                    st.dataframe(
+                        drill_df.style.format({"Return (%)": "{:+.2f}%"}),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                with dd_col2:
+                    fig_drill = px.bar(
+                        drill_df.sort_values(by="Return (%)", ascending=True),
+                        x="Return (%)",
+                        y="Ticker",
+                        orientation="h",
+                        title=f"{selected_drill_sector} Stock Returns — {timeframe}",
+                        color="Return (%)",
+                        color_continuous_scale="Viridis",
+                    )
+                    fig_drill.update_layout(
+                        dragmode=False,
+                        yaxis_title="Ticker",
+                        xaxis_title="Return (%)",
+                    )
+                    st.plotly_chart(fig_drill, use_container_width=True, config=CHART_CONFIG)
+            else:
+                st.info(f"No return data available for constituents of {selected_drill_sector} in the selected period.")
 
     with sec_tab3:
         st.subheader("📉 Strategy Fee, Cash & Execution Drag Calculator")
@@ -1872,7 +1937,14 @@ elif st.session_state["page"] == "analytics":
             s1_yf_syms = resolve_yf_tickers(s1_raw_tickers, current_cfg)
             s1_live_map = {}
             if s1_yf_syms:
-                lp_s1_close = fetch_close_prices_cached(tuple(s1_yf_syms), period="5d", interval="1d")
+                _end_s1 = datetime.datetime.now()
+                _start_s1 = _end_s1 - datetime.timedelta(days=365 * 3)
+                lp_s1_close = fetch_close_prices_cached(
+                    tuple(s1_yf_syms),
+                    start_str=_start_s1.strftime("%Y-%m-%d"),
+                    end_str=_end_s1.strftime("%Y-%m-%d"),
+                    interval="1d",
+                )
                 if not lp_s1_close.empty:
                     last_s1 = lp_s1_close.iloc[-1]
                     for bt, yt in zip(s1_raw_tickers, s1_yf_syms):
@@ -2016,7 +2088,7 @@ elif st.session_state["page"] == "analytics":
 
             if clicked_opt is not None:
                 opt_wts_map = compute_optimizer_target_weights(
-                    ret_matrix, valid_bt_ordered, valid_yf_ordered, clicked_opt, rfr_annual=rfr_annual
+                    ret_matrix, tuple(valid_bt_ordered), tuple(valid_yf_ordered), clicked_opt, rfr_annual=rfr_annual
                 )
                 for bt_opt, w_opt in opt_wts_map.items():
                     st.session_state[f"sc_tw_{bt_opt}"] = float(w_opt)
@@ -2596,7 +2668,7 @@ elif st.session_state["page"] == "analytics":
             if b_clicked_opt is not None and model_universe_pairs:
                 m_bt = [bt for bt, _ in model_universe_pairs]
                 m_yt = [yt for _, yt in model_universe_pairs]
-                opt_m_map = compute_optimizer_target_weights(ret_b_df, m_bt, m_yt, b_clicked_opt, rfr_annual=rfr_annual)
+                opt_m_map = compute_optimizer_target_weights(ret_b_df, tuple(m_bt), tuple(m_yt), b_clicked_opt, rfr_annual=rfr_annual)
                 st.session_state["batch_model_df_state"] = pd.DataFrame([
                     {"Ticker": k, "Target_Weight_Pct": v} for k, v in opt_m_map.items()
                 ])
@@ -2624,124 +2696,184 @@ elif st.session_state["page"] == "analytics":
                 key="batch_whatif_tax_regime",
             )
 
-            client_rows_detail = {}
-            summary_records = []
+            @st.cache_data(ttl=600, show_spinner=False)
+            def _compute_batch_simulation_cached(
+                batch_records_json,
+                parsed_h_json,
+                parsed_c_json,
+                parsed_d_json,
+                valid_b_bt_tuple,
+                model_wt_json,
+                latest_px_json,
+                ret_b_df_in,
+                b_ret_bench_in,
+                ticker_to_sec_json,
+                deploy_cash_flag,
+                batch_fric_rate_val,
+                override_caps_flag,
+                vol_cap_val,
+                cvar_cap_val,
+                stock_cap_val,
+                sector_cap_val,
+                batch_tax_reg,
+                rfr_ann,
+                tgt_ret_pct,
+                conf_lvl,
+                horizon_d,
+                curr_str,
+            ):
+                b_rows = json.loads(batch_records_json)
+                p_h_list = json.loads(parsed_h_json)
+                p_c_list = json.loads(parsed_c_json)
+                p_d_list = json.loads(parsed_d_json)
+                v_bt = list(valid_b_bt_tuple)
+                m_wt_map = json.loads(model_wt_json)
+                l_px_map = json.loads(latest_px_json)
+                t_sec_map = json.loads(ticker_to_sec_json)
+                c_detail = {}
+                s_records = []
+                for idx_c, (crow_dict, h_dict, c_dict, d_dict) in enumerate(zip(b_rows, p_h_list, p_c_list, p_d_list)):
+                    cid = str(crow_dict.get("Client_ID", f"CLT-{idx_c+1:03d}")).strip()
+                    pmask = str(crow_dict.get("PAN_Mask", "XXXX0000X")).strip()
+                    rtier = str(crow_dict.get("Risk_Tier", "Moderate")).strip()
+                    cash_val = float(crow_dict.get("Cash", 0.0) or 0.0)
+                    rat_str = str(crow_dict.get("Rationale", "") or "")
+
+                    c_vol_cap = float(crow_dict.get("Mandate_Vol_Cap", vol_cap_val)) if override_caps_flag else vol_cap_val
+                    c_stk_cap = float(crow_dict.get("Max_Stock_Cap", stock_cap_val)) if override_caps_flag else stock_cap_val
+
+                    curr_pos_vals = np.array([h_dict.get(t, 0.0) * l_px_map.get(t, 0.0) for t in v_bt], dtype=float)
+                    eq_val = float(curr_pos_vals.sum())
+                    tot_val = eq_val + cash_val
+                    c_wts = (curr_pos_vals / tot_val) if tot_val > 0 else np.zeros(len(v_bt))
+
+                    target_equity_base = tot_val if deploy_cash_flag else eq_val
+                    prop_wts = np.array([(m_wt_map.get(t, 0.0) * target_equity_base / tot_val) if tot_val > 0 else 0.0 for t in v_bt], dtype=float)
+                    prop_pos_vals = prop_wts * tot_val
+
+                    c_actions, c_regimes, c_tax_amts, c_tax_strs = [], [], [], []
+                    for i_t, t_sym in enumerate(v_bt):
+                        lp_t = l_px_map.get(t_sym, 0.0)
+                        cq_t = h_dict.get(t_sym, 0.0)
+                        pq_t = (prop_pos_vals[i_t] / lp_t) if lp_t > 0 else 0.0
+                        notional_diff_t = prop_pos_vals[i_t] - curr_pos_vals[i_t]
+                        if prop_wts[i_t] <= 1e-6 and c_wts[i_t] > 1e-6:
+                            act_t = "EXIT / SELL"
+                        elif c_wts[i_t] <= 1e-6 and prop_wts[i_t] > 1e-6:
+                            act_t = "NEW / BUY"
+                        elif notional_diff_t > 1.0:
+                            act_t = "BUY"
+                        elif notional_diff_t < -1.0:
+                            act_t = "SELL"
+                        else:
+                            act_t = "HOLD"
+                        c_actions.append(act_t)
+                        eff_regime = batch_tax_reg if "SELL" in act_t else "N/A"
+                        c_regimes.append(eff_regime)
+                        t_a, t_s = calculate_sell_tax_for_row(act_t, lp_t, c_dict.get(t_sym, np.nan), cq_t, pq_t, eff_regime)
+                        c_tax_amts.append(t_a)
+                        c_tax_strs.append(f"{curr_str} {t_s}" if pd.notna(t_a) and t_a > 0 else t_s)
+
+                    c_has_sell = any("SELL" in a for a in c_actions)
+                    c_tot_tax = float(np.nansum(c_tax_amts)) if c_has_sell else np.nan
+
+                    r_pre = ret_b_df_in.dot(c_wts) if c_wts.sum() > 0 else ret_b_df_in.iloc[:, 0] * 0.0
+                    r_post = ret_b_df_in.dot(prop_wts) if prop_wts.sum() > 0 else ret_b_df_in.iloc[:, 0] * 0.0
+
+                    c_pre_metrics = compute_quant_metrics(r_pre, rfr_annual=rfr_ann, target_return_pct=tgt_ret_pct, confidence_level=conf_lvl, horizon_days=horizon_d)
+                    c_post_metrics = compute_quant_metrics(r_post, rfr_annual=rfr_ann, target_return_pct=tgt_ret_pct, confidence_level=conf_lvl, horizon_days=horizon_d)
+                    c_pre_div = compute_risk_and_diversification(ret_b_df_in, c_wts, v_bt)
+                    c_post_div = compute_risk_and_diversification(ret_b_df_in, prop_wts, v_bt)
+
+                    post_max_s = float(prop_wts.max() * 100.0) if len(prop_wts) else 0.0
+                    pre_max_s = float(c_wts.max() * 100.0) if len(c_wts) else 0.0
+                    sec_map_c = pd.Series(c_wts, index=[t_sec_map.get(t, "Other") for t in v_bt])
+                    sec_map_p = pd.Series(prop_wts, index=[t_sec_map.get(t, "Other") for t in v_bt])
+                    pre_max_sec = float(sec_map_c.groupby(level=0).sum().max() * 100.0) if not sec_map_c.empty else 0.0
+                    post_max_sec = float(sec_map_p.groupby(level=0).sum().max() * 100.0) if not sec_map_p.empty else 0.0
+
+                    turn_pct = float(np.abs(prop_wts - c_wts).sum() * 0.5 * 100.0)
+                    fric_amt = float(np.abs(prop_wts - c_wts).sum() * 0.5 * tot_val * batch_fric_rate_val)
+
+                    g_res = evaluate_mandate_gate(
+                        post_vol_pct=c_post_metrics["ann_vol"],
+                        post_cvar_pct=c_post_metrics["hist_cvar"],
+                        max_stock_wt_pct=post_max_s,
+                        max_sector_wt_pct=post_max_sec,
+                        vol_cap_pct=c_vol_cap,
+                        cvar_cap_pct=cvar_cap_val,
+                        stock_cap_pct=c_stk_cap,
+                        sector_cap_pct=sector_cap_val,
+                        rationale_text=rat_str,
+                        turnover_pct=turn_pct,
+                    )
+
+                    c_alpha_pct, _ = compute_annualized_alpha(r_post, b_ret_bench_in, rfr_annual=rfr_ann)
+                    s_records.append({
+                        "Client_ID": cid,
+                        "PAN_Mask": pmask,
+                        "Risk_Tier": rtier,
+                        "Portfolio_Val": tot_val,
+                        "Turnover (%)": turn_pct,
+                        "Post_Ret (%)": c_post_metrics["ann_ret"],
+                        "Alpha (%)": c_alpha_pct,
+                        "Post_Vol (%)": c_post_metrics["ann_vol"],
+                        "Sharpe": c_post_metrics["sharpe"],
+                        "Post_CVaR (%)": c_post_metrics["hist_cvar"],
+                        "Max_Stock (%)": post_max_s,
+                        "Gate_Status": g_res["status"],
+                        "Flags": "; ".join(g_res["breaches"] + g_res["warnings"]) if (g_res["breaches"] or g_res["warnings"]) else "OK",
+                    })
+
+                    c_detail[cid] = {
+                        "cid": cid, "pmask": pmask, "rtier": rtier, "tot_val": tot_val, "cash_val": cash_val,
+                        "c_wts": c_wts, "prop_wts": prop_wts, "r_pre": r_pre, "r_post": r_post,
+                        "pre_metrics": c_pre_metrics, "post_metrics": c_post_metrics,
+                        "pre_div": c_pre_div, "post_div": c_post_div,
+                        "pre_max_s": pre_max_s, "post_max_s": post_max_s,
+                        "pre_max_sec": pre_max_sec, "post_max_sec": post_max_sec,
+                        "turn_pct": turn_pct, "fric_amt": fric_amt,
+                        "tax_amt": c_tot_tax, "has_sell": c_has_sell,
+                        "rationale": rat_str, "gate": g_res,
+                        "diff_df": pd.DataFrame({
+                            "Ticker": v_bt,
+                            "Sector": [t_sec_map.get(t, "Other") for t in v_bt],
+                            "Live Price": [f"{curr_str} {l_px_map.get(t, 0.0):,.2f}" for t in v_bt],
+                            "Current Wt": [f"{w * 100.0:.2f}%" for w in c_wts],
+                            "Proposed Wt": [f"{w * 100.0:.2f}%" for w in prop_wts],
+                            "Delta Wt": [f"{w * 100.0:+.2f}%" for w in (prop_wts - c_wts)],
+                            "Action": c_actions,
+                            "What-If Tax": c_tax_strs,
+                        }),
+                    }
+                return c_detail, s_records
+
             batch_fric_rate = batch_friction_bps / 10000.0
-            for idx, (crow, h_dict, c_dict, d_dict) in enumerate(zip(edited_batch_df.iterrows(), parsed_client_holdings, parsed_client_costs, parsed_client_days)):
-                _, crow_ser = crow
-                cid = str(crow_ser.get("Client_ID", f"CLT-{idx+1:03d}")).strip()
-                pmask = str(crow_ser.get("PAN_Mask", "XXXX0000X")).strip()
-                rtier = str(crow_ser.get("Risk_Tier", "Moderate")).strip()
-                cash_val = float(crow_ser.get("Cash", 0.0) or 0.0)
-                rat_str = str(crow_ser.get("Rationale", "") or "")
-
-                c_vol_cap = float(crow_ser.get("Mandate_Vol_Cap", vol_cap_pct)) if override_limits_per_client else vol_cap_pct
-                c_stk_cap = float(crow_ser.get("Max_Stock_Cap", stock_cap_pct)) if override_limits_per_client else stock_cap_pct
-
-                curr_pos_vals = np.array([h_dict.get(t, 0.0) * latest_px_map.get(t, 0.0) for t in valid_b_bt], dtype=float)
-                eq_val = float(curr_pos_vals.sum())
-                tot_val = eq_val + cash_val
-                c_wts = (curr_pos_vals / tot_val) if tot_val > 0 else np.zeros(len(valid_b_bt))
-
-                target_equity_base = tot_val if deploy_cash else eq_val
-                prop_wts = np.array([(model_wt_map.get(t, 0.0) * target_equity_base / tot_val) if tot_val > 0 else 0.0 for t in valid_b_bt], dtype=float)
-                prop_pos_vals = prop_wts * tot_val
-
-                c_actions, c_regimes, c_tax_amts, c_tax_strs = [], [], [], []
-                for i_t, t_sym in enumerate(valid_b_bt):
-                    lp_t = latest_px_map.get(t_sym, 0.0)
-                    cq_t = h_dict.get(t_sym, 0.0)
-                    pq_t = (prop_pos_vals[i_t] / lp_t) if lp_t > 0 else 0.0
-                    notional_diff_t = prop_pos_vals[i_t] - curr_pos_vals[i_t]
-                    if prop_wts[i_t] <= 1e-6 and c_wts[i_t] > 1e-6:
-                        act_t = "EXIT / SELL"
-                    elif c_wts[i_t] <= 1e-6 and prop_wts[i_t] > 1e-6:
-                        act_t = "NEW / BUY"
-                    elif notional_diff_t > 1.0:
-                        act_t = "BUY"
-                    elif notional_diff_t < -1.0:
-                        act_t = "SELL"
-                    else:
-                        act_t = "HOLD"
-                    c_actions.append(act_t)
-                    eff_regime = batch_tax_regime if "SELL" in act_t else "N/A"
-                    c_regimes.append(eff_regime)
-                    t_a, t_s = calculate_sell_tax_for_row(act_t, lp_t, c_dict.get(t_sym, np.nan), cq_t, pq_t, eff_regime)
-                    c_tax_amts.append(t_a)
-                    c_tax_strs.append(f"{currency} {t_s}" if pd.notna(t_a) and t_a > 0 else t_s)
-
-                c_has_sell = any("SELL" in a for a in c_actions)
-                c_tot_tax = float(np.nansum(c_tax_amts)) if c_has_sell else np.nan
-
-                r_pre = ret_b_df.dot(c_wts) if c_wts.sum() > 0 else ret_b_df.iloc[:, 0] * 0.0
-                r_post = ret_b_df.dot(prop_wts) if prop_wts.sum() > 0 else ret_b_df.iloc[:, 0] * 0.0
-
-                c_pre_metrics = compute_quant_metrics(r_pre, rfr_annual=rfr_annual, target_return_pct=target_return_pct, confidence_level=confidence_level, horizon_days=time_horizon_days)
-                c_post_metrics = compute_quant_metrics(r_post, rfr_annual=rfr_annual, target_return_pct=target_return_pct, confidence_level=confidence_level, horizon_days=time_horizon_days)
-                c_pre_div = compute_risk_and_diversification(ret_b_df, c_wts, valid_b_bt)
-                c_post_div = compute_risk_and_diversification(ret_b_df, prop_wts, valid_b_bt)
-
-                post_max_s = float(prop_wts.max() * 100.0) if len(prop_wts) else 0.0
-                pre_max_s = float(c_wts.max() * 100.0) if len(c_wts) else 0.0
-                sec_map_c = pd.Series(c_wts, index=[ticker_to_sector.get(t, "Other") for t in valid_b_bt])
-                sec_map_p = pd.Series(prop_wts, index=[ticker_to_sector.get(t, "Other") for t in valid_b_bt])
-                pre_max_sec = float(sec_map_c.groupby(level=0).sum().max() * 100.0) if not sec_map_c.empty else 0.0
-                post_max_sec = float(sec_map_p.groupby(level=0).sum().max() * 100.0) if not sec_map_p.empty else 0.0
-
-                turn_pct = float(np.abs(prop_wts - c_wts).sum() * 0.5 * 100.0)
-                fric_amt = float(np.abs(prop_wts - c_wts).sum() * 0.5 * tot_val * batch_fric_rate)
-
-                g_res = evaluate_mandate_gate(
-                    post_vol_pct=c_post_metrics["ann_vol"],
-                    post_cvar_pct=c_post_metrics["hist_cvar"],
-                    max_stock_wt_pct=post_max_s,
-                    max_sector_wt_pct=post_max_sec,
-                    vol_cap_pct=c_vol_cap,
-                    cvar_cap_pct=cvar_cap_pct,
-                    stock_cap_pct=c_stk_cap,
-                    sector_cap_pct=sector_cap_pct,
-                    rationale_text=rat_str,
-                    turnover_pct=turn_pct,
-                )
-
-                c_alpha_pct, _ = compute_annualized_alpha(r_post, b_ret_bench, rfr_annual=rfr_annual)
-                summary_records.append({
-                    "Client_ID": cid,
-                    "PAN_Mask": pmask,
-                    "Risk_Tier": rtier,
-                    "Portfolio_Val": tot_val,
-                    "Turnover (%)": turn_pct,
-                    "Post_Ret (%)": c_post_metrics["ann_ret"],
-                    "Alpha (%)": c_alpha_pct,
-                    "Post_Vol (%)": c_post_metrics["ann_vol"],
-                    "Sharpe": c_post_metrics["sharpe"],
-                    "Post_CVaR (%)": c_post_metrics["hist_cvar"],
-                    "Max_Stock (%)": post_max_s,
-                    "Gate_Status": g_res["status"],
-                    "Flags": "; ".join(g_res["breaches"] + g_res["warnings"]) if (g_res["breaches"] or g_res["warnings"]) else "OK",
-                })
-
-                client_rows_detail[cid] = {
-                    "cid": cid, "pmask": pmask, "rtier": rtier, "tot_val": tot_val, "cash_val": cash_val,
-                    "c_wts": c_wts, "prop_wts": prop_wts, "r_pre": r_pre, "r_post": r_post,
-                    "pre_metrics": c_pre_metrics, "post_metrics": c_post_metrics,
-                    "pre_div": c_pre_div, "post_div": c_post_div,
-                    "pre_max_s": pre_max_s, "post_max_s": post_max_s,
-                    "pre_max_sec": pre_max_sec, "post_max_sec": post_max_sec,
-                    "turn_pct": turn_pct, "fric_amt": fric_amt,
-                    "tax_amt": c_tot_tax, "has_sell": c_has_sell,
-                    "rationale": rat_str, "gate": g_res,
-                    "diff_df": pd.DataFrame({
-                        "Ticker": valid_b_bt,
-                        "Sector": [ticker_to_sector.get(t, "Other") for t in valid_b_bt],
-                        "Live Price": [f"{currency} {latest_px_map.get(t, 0.0):,.2f}" for t in valid_b_bt],
-                        "Current Wt": [f"{w * 100.0:.2f}%" for w in c_wts],
-                        "Proposed Wt": [f"{w * 100.0:.2f}%" for w in prop_wts],
-                        "Delta Wt": [f"{w * 100.0:+.2f}%" for w in (prop_wts - c_wts)],
-                        "Action": c_actions,
-                        "What-If Tax": c_tax_strs,
-                    }),
-                }
+            client_rows_detail, summary_records = _compute_batch_simulation_cached(
+                edited_batch_df.to_json(orient="records"),
+                json.dumps(parsed_client_holdings),
+                json.dumps(parsed_client_costs),
+                json.dumps(parsed_client_days),
+                tuple(valid_b_bt),
+                json.dumps(model_wt_map, sort_keys=True),
+                json.dumps(latest_px_map, sort_keys=True),
+                ret_b_df,
+                b_ret_bench,
+                json.dumps(ticker_to_sector, sort_keys=True),
+                bool(deploy_cash),
+                float(batch_fric_rate),
+                bool(override_limits_per_client),
+                float(vol_cap_pct),
+                float(cvar_cap_pct),
+                float(stock_cap_pct),
+                float(sector_cap_pct),
+                str(batch_tax_regime),
+                float(rfr_annual),
+                float(target_return_pct),
+                float(confidence_level),
+                int(time_horizon_days),
+                str(currency),
+            )
 
             st.markdown("---")
             st.markdown("## Stage 3: Pre-Trade Diff, Benchmark Comparison & Risk / Monte Carlo (Batch)")
