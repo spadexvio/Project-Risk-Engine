@@ -2374,10 +2374,9 @@ elif st.session_state["page"] == "analytics":
 
             st.info(
                 f"**Note:** All position weights, target weights, and drift percentages are calculated as a **% of Total Portfolio NAV "
-                f"(Equity Market Value + Cash Balance)**, not Equity Market Value alone.  
-"
-                f"**Cash Mandate Check:** Cash: `{currency} {client_cash:,.2f}` (`{sc_cash_wt_nav:.2f}%` of NAV) | "
-                f"Mandate Min: `{sc_min_cash_rule:.2f}%` → **{sc_cash_rule_status}**"
+                f"(Equity Market Value + Cash Balance)**, not Equity Market Value alone.\n\n"
+                f"**Cash Mandate Check:** Cash: `{currency}` {client_cash:,.2f} (`{sc_cash_wt_nav:.2f}`% of NAV) | "
+                f"Mandate Min: `{sc_min_cash_rule:.2f}`% → **{sc_cash_rule_status}**"
             )
 
             sc_target_cash_pct = max(0.0, (1.0 - float(prop_wts.sum())) * 100.0)
