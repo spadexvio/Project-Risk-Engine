@@ -208,7 +208,6 @@ def fetch_close_prices_cached(tickers_tuple, start_str=None, end_str=None, perio
     except Exception:
         close_df = pd.DataFrame()
 
-    # Fallback: fetch any missing tickers individually via Ticker().history()
     missing = [t for t in tickers_list if t not in close_df.columns]
     if missing:
         recovered = {}
@@ -474,7 +473,7 @@ def compute_optimizer_target_weights(ret_df, ordered_tickers, ordered_yf_syms, m
         eq = round(100.0 / n_assets, 2)
         return {t: eq for t in ordered_tickers}
 
-    sub_ret = ret_df[ordered_yf_syms].dropna()
+    sub_ret = ret_df[list(ordered_yf_syms)].dropna()
     if sub_ret.empty or sub_ret.shape[0] < 5:
         eq = round(100.0 / n_assets, 2)
         return {t: eq for t in ordered_tickers}
@@ -517,9 +516,9 @@ def compute_indian_statutory_friction(side, notional, brokerage_bps=10.0, enable
         return {"brokerage": 0.0, "stt": 0.0, "stamp_duty": 0.0, "exchange_sebi": 0.0, "gst": 0.0, "total": 0.0}
     side_u = str(side).upper()
     brokerage = notional * (float(brokerage_bps) / 10000.0)
-    stt = notional * 0.001  # 0.1% equity delivery STT on both buy & sell
-    stamp_duty = (notional * 0.00015) if "BUY" in side_u else 0.0  # 0.015% on buy side
-    exchange_sebi = notional * 0.0000335  # NSE txn + SEBI turnover fees
+    stt = notional * 0.001
+    stamp_duty = (notional * 0.00015) if "BUY" in side_u else 0.0
+    exchange_sebi = notional * 0.0000335
     gst = 0.18 * (brokerage + exchange_sebi)
     total = brokerage + stt + stamp_duty + exchange_sebi + gst
     return {
@@ -747,14 +746,12 @@ def evaluate_mandate_gate(
             "Action Required": action_r,
         })
 
-    # 1. Concentration, Market-Cap & Cash Buffer Guardrails
     _add_check("Single-Stock Concentration Cap", "1. Mandate Constraint", max_stock_wt_pct, stock_cap_pct, "%", "<=")
     _add_check("Sector Exposure Cap", "1. Mandate Constraint", max_sector_wt_pct, sector_cap_pct, "%", "<=")
     _add_check("Small-Cap Tilt Guardrail", "1. Mandate Constraint", smallcap_wt_pct, smallcap_cap_pct, "%", "<=")
     _add_check("Liquid Cash Floor", "1. Liquidity Buffer", cash_wt_pct, min_cash_pct, "%", ">=")
     _add_check("Idle Cash Ceiling", "1. Liquidity Buffer", cash_wt_pct, max_cash_pct, "%", "<=")
 
-    # Restricted / Associate List Blocker
     if restricted_hits:
         breaches.append(f"Restricted / Associate List Hit: {', '.join(restricted_hits)}")
         checks.append({
@@ -777,13 +774,11 @@ def evaluate_mandate_gate(
             "Action Required": "Cleared for execution.",
         })
 
-    # 2. Pre-Trade Suitability Check
     _add_check("Suitability: Annualized Volatility", "2. Pre-Trade Suitability", post_vol_pct, vol_cap_pct, "%", "<=")
     _add_check("Suitability: Tail CVaR (Horizon)", "2. Pre-Trade Suitability", post_cvar_pct, cvar_cap_pct, "%", "<=")
     _add_check("Suitability: Historical Max Drawdown", "2. Pre-Trade Suitability", post_max_dd_pct, max_dd_cap_pct, "%", "<=")
     _add_check("Portfolio Turnover Cap", "2. Execution Governance", turnover_pct, max_turnover_cap_pct, "%", "<=")
 
-    # 3. Timestamped Investment Decision & Suitability Rationale Record
     missing_rationale = not (rationale_text and str(rationale_text).strip())
     if missing_rationale:
         warnings.append("SEBI Audit Rationale not yet logged")
@@ -922,7 +917,6 @@ def _cached_cholesky_asset_paths(price_matrix, steps, sims):
     for col in clean_prices.columns:
         if clean_prices[col].pct_change().dropna().std() == 0:
             clean_prices[col] = clean_prices[col] * (1.0 + np.linspace(0, 1e-5, len(clean_prices)))
-    # Invoke erk.cholesky_returns directly to validate Cholesky decomposition on the live asset price matrix
     _ = erk.cholesky_returns(clean_prices, num_steps=2, return_prices=False)
     returns = clean_prices.pct_change().dropna()
     covmat = returns.cov().values + np.eye(clean_prices.shape[1]) * 1e-12
@@ -1284,14 +1278,6 @@ elif st.session_state["page"] == "analytics":
             font-weight: 600;
             border-left: 5px solid #22C55E;
         }
-        .info-banner {
-            background-color: #1A2B4C;
-            color: #FAFAED !important;
-            border-radius: 10px;
-            padding: 12px 16px;
-            margin-bottom: 12px;
-            border-left: 5px solid #38BDF8;
-        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -1531,7 +1517,6 @@ elif st.session_state["page"] == "analytics":
 
     rfr_annual = float(target_return_pct) / 100.0 if target_return_pct > 0 else 0.065
 
-    # Parse Primary Holdings Data (Auto-populated Demo PMS Book OR Uploaded CSV)
     primary_lots_df, has_cost_col = parse_uploaded_portfolio(uploaded_file, exchange, is_demo=st.session_state.get("use_demo", True))
 
     # ==========================================================================
@@ -1547,7 +1532,7 @@ elif st.session_state["page"] == "analytics":
     ])
 
     # ==========================================================================
-    # SHARED DATA PIPELINE FOR SINGLE CLIENT BOOK (POPULATES ALL TABS 1–4)
+    # MODE A: SINGLE CLIENT BOOK (POPULATES ALL TABS 1–4)
     # ==========================================================================
     if workspace_mode == "Single Client Book (PMS Discretionary)":
         with tab1:
@@ -1569,7 +1554,6 @@ elif st.session_state["page"] == "analytics":
                 key="single_client_lots_editor",
             )
 
-        # Clean & Aggregate Lot-Level Data
         valid_lots = edited_lots_df.copy()
         valid_lots["Ticker"] = valid_lots["Ticker"].astype(str).str.strip().str.upper().str.replace(".NS", "", regex=False).str.replace(".BO", "", regex=False)
         valid_lots = valid_lots[(valid_lots["Ticker"] != "") & (valid_lots["Ticker"] != "NAN")].copy()
@@ -1577,7 +1561,6 @@ elif st.session_state["page"] == "analytics":
         valid_lots["Cost Price"] = pd.to_numeric(valid_lots["Cost Price"], errors="coerce")
         valid_lots["Holding_Days"] = pd.to_numeric(valid_lots["Holding_Days"], errors="coerce").fillna(180).astype(int)
 
-        # Added tickers state in Tab 2
         if "sc_added_tickers_list" not in st.session_state:
             st.session_state["sc_added_tickers_list"] = []
 
@@ -1617,7 +1600,6 @@ elif st.session_state["page"] == "analytics":
         ret_matrix = price_matrix_valid.pct_change().dropna()
         live_price_map = {bt: float(p_df[yt].iloc[-1]) for bt, yt in valid_pairs}
 
-        # Aggregate position quantities and weighted average cost per ticker
         qty_map = {}
         cost_val_sum_map = {}
         max_days_map = {}
@@ -1664,7 +1646,6 @@ elif st.session_state["page"] == "analytics":
                     key="sc_statutory_toggle",
                 )
 
-            # Add New Stocks Controls
             st.markdown("#### ➕ Add New Securities to Pre-Trade Basket")
             add_c1, add_c2, add_c3, add_c4 = st.columns([2.0, 2.0, 1.2, 1.0])
             with add_c1:
@@ -1702,7 +1683,7 @@ elif st.session_state["page"] == "analytics":
                 st.session_state["sc_added_tickers_list"] = new_filtered_added
                 st.rerun()
 
-            # Portfolio Optimizer Presets (Calling quant_risk_kit functions)
+            # Portfolio Optimizer Presets (Calling quant_risk_kit functions directly)
             st.markdown("#### ⚙️ Quant Optimizer Presets (`quant_risk_kit` Engine)")
             if "sc_active_optimizer" not in st.session_state:
                 st.session_state["sc_active_optimizer"] = None
@@ -1780,7 +1761,6 @@ elif st.session_state["page"] == "analytics":
                 for i in range(len(valid_bt_ordered))
             ]
 
-            # Calculate FIFO Tax, LTCG Proximity Warnings & Contract-Note Friction per row
             fifo_results = []
             friction_breakdowns = []
             ltcg_proximity_alerts = []
@@ -1809,7 +1789,6 @@ elif st.session_state["page"] == "analytics":
             total_turnover_amt = float(np.abs(trade_notional_per_asset).sum())
             turnover_pct = (total_turnover_amt / post_nav * 100.0) if post_nav > 0 else 0.0
 
-            # Infographic Summary Strip for Friction & Tax Bridge
             fb1, fb2, fb3, fb4, fb5 = st.columns(5)
             fb1.metric("Rebalance Turnover", f"{turnover_pct:.2f}%", delta=f"{currency} {total_turnover_amt:,.0f}")
             fb2.metric("Total Statutory + Brok.", f"{currency} {total_friction_amt:,.2f}", delta=f"STT: {currency} {total_stt_amt:,.0f}")
@@ -1817,7 +1796,6 @@ elif st.session_state["page"] == "analytics":
             fb4.metric("Est. FIFO Capital Gains Tax", f"{currency} {total_sc_tax_impact:,.2f}" if total_sc_tax_impact > 0 else "N/A", delta="FIFO Matched")
             fb5.metric("Net Post-Trade Cash", f"{currency} {max(0.0, post_nav - prop_val_per_asset.sum() - total_friction_amt):,.0f}", delta=f"{max(0.0, (post_nav - prop_val_per_asset.sum()) / post_nav * 100.0):.1f}% cash")
 
-            # Visual Waterfall / Cost Drag Infographic
             wf_c1, wf_c2 = st.columns([1.4, 1.6])
             with wf_c1:
                 fig_wf = go.Figure(go.Waterfall(
@@ -1891,12 +1869,10 @@ elif st.session_state["page"] == "analytics":
                 key="sc_download_exec_csv_t2",
             )
 
-        # Populate Tab 1 Infographics & MProfit-Style Holdings Summary Table
         with tab1:
             st.markdown("---")
             st.subheader("📊 Portfolio Valuation, Unrealized P&L & Drift Summary")
 
-            # Compute MProfit-style position summary
             pos_rows = []
             for i, bt in enumerate(valid_bt_ordered):
                 q_i = qty_map.get(bt, 0.0)
@@ -1943,7 +1919,6 @@ elif st.session_state["page"] == "analytics":
             k4.metric("Unrealized Gain / Loss", f"{currency} {tot_unr_pnl:+,.0f}", delta=f"{tot_unr_pct:+.2f}%")
             k5.metric("Positions Drifted (>2%)", f"{drifted_count} / {len(pos_summary_df)}", delta="Action Needed" if drifted_count > 0 else "On Target", delta_color="inverse" if drifted_count > 0 else "normal")
 
-            # Visual Infographics: Asset/Sector Allocation Donut + Drift Bullet Chart
             inf1, inf2 = st.columns(2)
             with inf1:
                 sec_alloc = pos_summary_df.groupby("Sector")["Current Value"].sum().reset_index()
@@ -2004,9 +1979,6 @@ elif st.session_state["page"] == "analytics":
                 key="dl_holdings_drift_csv",
             )
 
-        # ----------------------------------------------------------------------
-        # TAB 3: QUANT RISK BRIDGE, RISK CONTRIBUTION VS CAPITAL & MONTE CARLO
-        # ----------------------------------------------------------------------
         pre_port_ret = ret_matrix.dot(curr_wts) if curr_wts.sum() > 0 else ret_matrix.iloc[:, 0] * 0.0
         post_port_ret = ret_matrix.dot(prop_wts) if prop_wts.sum() > 0 else ret_matrix.iloc[:, 0] * 0.0
 
@@ -2039,7 +2011,6 @@ elif st.session_state["page"] == "analytics":
             post_alpha_pct, post_beta_val = compute_annualized_alpha(post_port_ret, active_bm_ret, rfr_annual=rfr_annual)
             pre_alpha_pct, pre_beta_val = compute_annualized_alpha(pre_port_ret, active_bm_ret, rfr_annual=rfr_annual)
 
-            # Pre vs Post Risk Bridge KPI Row
             rb1, rb2, rb3, rb4, rb5, rb6 = st.columns(6)
             rb1.metric("Annualized Vol", f"{post_metrics['ann_vol']:.2f}%", delta=f"{post_metrics['ann_vol'] - pre_metrics['ann_vol']:+.2f}% vs pre", delta_color="inverse")
             rb2.metric("Sharpe Ratio (erk)", f"{post_metrics['sharpe']:.2f}", delta=f"{post_metrics['sharpe'] - pre_metrics['sharpe']:+.2f} vs pre")
@@ -2048,7 +2019,6 @@ elif st.session_state["page"] == "analytics":
             rb5.metric(f"{time_horizon_days}D Hist CVaR ({int(confidence_level*100)}%)", f"{post_metrics['hist_cvar']:.2f}%", delta=f"{post_metrics['hist_cvar'] - pre_metrics['hist_cvar']:+.2f}% vs pre", delta_color="inverse")
             rb6.metric("Max Drawdown", f"{post_metrics['max_dd']:.2f}%", delta=f"{post_metrics['max_dd'] - pre_metrics['max_dd']:+.2f}% vs pre", delta_color="inverse")
 
-            # Visual Pre- vs Post-Trade Risk Bridge Bar Infographic
             bridge_col1, bridge_col2 = st.columns([1.3, 1.7])
             with bridge_col1:
                 bridge_df = pd.DataFrame({
@@ -2070,7 +2040,6 @@ elif st.session_state["page"] == "analytics":
                 st.plotly_chart(fig_bridge, use_container_width=True, config=CHART_CONFIG)
 
             with bridge_col2:
-                # Cumulative Performance vs Selected Benchmark + Underwater Drawdown Curve
                 aligned_c = pd.DataFrame({"pre": pre_port_ret, "post": post_port_ret, "b": active_bm_ret}).dropna() if not active_bm_ret.empty else pd.DataFrame({"pre": pre_port_ret, "post": post_port_ret}).dropna()
                 pre_cum = ((1.0 + aligned_c["pre"]).cumprod() - 1.0) * 100.0
                 post_cum = ((1.0 + aligned_c["post"]).cumprod() - 1.0) * 100.0
@@ -2091,7 +2060,6 @@ elif st.session_state["page"] == "analytics":
                 )
                 st.plotly_chart(fig_bm, use_container_width=True, config=CHART_CONFIG)
 
-            # Risk Contribution vs Capital Weight Infographic (erk.risk_contribution & erk.enc)
             st.markdown("### ⚖️ Risk Contribution vs. Capital Weight Breakdown (`erk.risk_contribution` & `erk.enc`)")
             rc_c1, rc_c2 = st.columns([1.7, 1.3])
             with rc_c1:
@@ -2122,7 +2090,6 @@ elif st.session_state["page"] == "analytics":
                     hide_index=True,
                 )
 
-            # On-Demand Cholesky Monte Carlo Stress Test (erk.cholesky_returns)
             st.markdown("### 🎲 On-Demand Cholesky Monte Carlo Stress Test (`erk.cholesky_returns`)")
             mc_ctrl1, mc_ctrl2, mc_ctrl3 = st.columns([1.2, 1.2, 1.2])
             with mc_ctrl1:
@@ -2171,13 +2138,9 @@ elif st.session_state["page"] == "analytics":
             )
             st.plotly_chart(fig_mc, use_container_width=True, config=CHART_CONFIG)
 
-        # ----------------------------------------------------------------------
-        # TAB 4: MANDATORY SEBI PMS & RIA COMPLIANCE & AUDIT EXPORT
-        # ----------------------------------------------------------------------
         with tab4:
             st.subheader("🛡️ SEBI PMS & RIA Pre-Trade Compliance Controls & Audit Armor")
 
-            # Profile-driven defaults
             profile_defaults = {
                 "Conservative": {"vol": 15.0, "cvar": 10.0, "dd": 12.0, "stk": 12.0, "sec": 30.0, "sc": 10.0},
                 "Moderate": {"vol": 24.0, "cvar": 16.0, "dd": 20.0, "stk": 15.0, "sec": 40.0, "sc": 25.0},
@@ -2208,7 +2171,6 @@ elif st.session_state["page"] == "analytics":
             restricted_set = {x.strip().upper().replace(".NS", "").replace(".BO", "") for x in restricted_input.split(",") if x.strip()}
             restricted_hits = [bt for i, bt in enumerate(valid_bt_ordered) if bt in restricted_set and prop_wts[i] > 1e-6]
 
-            # Compute Post-Trade Cap-Tier & Cash Weights
             pre_max_stock = float(curr_wts.max() * 100.0) if len(curr_wts) else 0.0
             post_max_stock = float(prop_wts.max() * 100.0) if len(prop_wts) else 0.0
             sec_series_curr = pd.Series(curr_wts, index=[ticker_to_sector.get(bt, "Other") for bt in valid_bt_ordered])
@@ -2263,7 +2225,6 @@ elif st.session_state["page"] == "analytics":
                 unsafe_allow_html=True,
             )
 
-            # Visual Market-Cap Tilt & Rule Verification Infographic
             comp_g1, comp_g2 = st.columns([1.1, 1.9])
             with comp_g1:
                 cap_df = pd.DataFrame({
@@ -2288,7 +2249,6 @@ elif st.session_state["page"] == "analytics":
                 checks_sorted = checks_sorted.sort_values(by=["_rank", "Category"]).drop(columns=["_rank"])
                 st.dataframe(checks_sorted, use_container_width=True, hide_index=True)
 
-            # 1-Click Exports: SEBI Audit PDF + Broker Order Basket CSV
             st.markdown("#### 5️⃣ 1-Click Regulatory Audit PDF & Broker-Ready Order Sheet")
             mandate_limits = {
                 "vol_cap": float(vol_cap_pct),
@@ -2350,19 +2310,21 @@ elif st.session_state["page"] == "analytics":
                 )
 
     # ==========================================================================
-    # MODEL STRATEGY COHORT (BATCH VIEW & CLIENT-LEVEL SEGREGATION DRIFT MONITOR)
+    # MODE B: MODEL STRATEGY COHORT (BATCH VIEW WITH OPTIMIZERS & FULL INFOGRAPHICS)
     # ==========================================================================
     else:
+        if "batch_model_df_state" not in st.session_state:
+            st.session_state["batch_model_df_state"] = pd.DataFrame([
+                {"Ticker": "HDFCBANK", "Target_Weight_Pct": 35.0},
+                {"Ticker": "INFY", "Target_Weight_Pct": 35.0},
+                {"Ticker": "RELIANCE", "Target_Weight_Pct": 30.0},
+            ])
+        if "batch_active_optimizer" not in st.session_state:
+            st.session_state["batch_active_optimizer"] = None
+
         with tab1:
             st.subheader("👥 Multi-Client Strategy Cohort & Client-Level Segregation Drift Monitor")
             st.caption("SEBI RIA & PMS client-level segregation monitor: flags accounts drifting >2% from the Model Strategy weights.")
-
-            if "batch_model_df_state" not in st.session_state:
-                st.session_state["batch_model_df_state"] = pd.DataFrame([
-                    {"Ticker": "HDFCBANK", "Target_Weight_Pct": 35.0},
-                    {"Ticker": "INFY", "Target_Weight_Pct": 35.0},
-                    {"Ticker": "RELIANCE", "Target_Weight_Pct": 30.0},
-                ])
 
             b_col1, b_col2 = st.columns([1.3, 2.3])
             with b_col1:
@@ -2383,7 +2345,7 @@ elif st.session_state["page"] == "analytics":
         m_clean = model_target_df[model_target_df["Ticker"].astype(str).str.strip() != ""].copy()
         m_clean["Ticker"] = m_clean["Ticker"].astype(str).str.strip().str.upper().str.replace(".NS", "", regex=False).str.replace(".BO", "", regex=False)
         m_clean["Target_Weight_Pct"] = pd.to_numeric(m_clean["Target_Weight_Pct"], errors="coerce").fillna(0.0)
-        raw_model_map = {r["Ticker"]: float(r["Target_Weight_Pct"]) for _, r in m_clean.iterrows()}
+        raw_model_map = {r["Ticker"]: float(r["Target_Weight_Pct"]) for _, r in m_clean.iterrows() if r["Ticker"] != "NAN"}
 
         all_batch_tickers = set(raw_model_map.keys())
         parsed_client_holdings = []
@@ -2402,6 +2364,10 @@ elif st.session_state["page"] == "analytics":
             parsed_client_holdings.append(h_dict)
 
         all_t_list = sorted(all_batch_tickers)
+        if not all_t_list:
+            st.warning("Add at least one valid ticker in Model Strategy Weights or Client Cohort Accounts.")
+            st.stop()
+
         yf_b_syms = resolve_yf_tickers(all_t_list, current_cfg)
         end_dt_b = datetime.datetime.now()
         start_dt_b = end_dt_b - datetime.timedelta(days=365 * 3)
@@ -2422,10 +2388,62 @@ elif st.session_state["page"] == "analytics":
         ret_b_df = price_b_valid.pct_change().dropna()
         latest_px_map = {bt: float(p_b_df[yt].iloc[-1]) for bt, yt in valid_b_pairs}
 
-        tot_m_pct = sum(raw_model_map.values())
-        model_wt_map = {t: (wt / tot_m_pct if tot_m_pct > 0 else 1.0 / max(len(raw_model_map), 1)) for t, wt in raw_model_map.items()}
+        # --- TAB 2 (BATCH): MODEL STRATEGY OPTIMIZER PRESETS + FRICTION & WEIGHT SHIFT INFOGRAPHICS ---
+        with tab2:
+            st.subheader("⚖️ Model Strategy Optimizer Presets & Cohort Rebalance Bridge")
 
-        # Compute Drift Table across all cohort accounts
+            st.markdown("#### ⚙️ Model Strategy Optimizer Presets (`quant_risk_kit` Engine)")
+            b_opt1, b_opt2, b_opt3, b_opt4 = st.columns(4)
+            b_clicked_opt = None
+            with b_opt1:
+                if st.button("⚖️ Equally Weighted (EW)", use_container_width=True, key="batch_opt_ew"):
+                    b_clicked_opt = "EW"
+            with b_opt2:
+                if st.button("🛡️ Global Min Volatility (GMV)", use_container_width=True, key="batch_opt_gmv"):
+                    b_clicked_opt = "GMV"
+            with b_opt3:
+                if st.button("🚀 Max Sharpe Ratio (MSR)", use_container_width=True, key="batch_opt_msr"):
+                    b_clicked_opt = "MSR"
+            with b_opt4:
+                if st.button("🎯 Equal Risk Contribution (ERC)", use_container_width=True, key="batch_opt_erc"):
+                    b_clicked_opt = "ERC"
+
+            model_universe_pairs = [(bt, yt) for bt, yt in valid_b_pairs if bt in raw_model_map]
+            if b_clicked_opt is not None and model_universe_pairs:
+                m_bt = [bt for bt, _ in model_universe_pairs]
+                m_yt = [yt for _, yt in model_universe_pairs]
+                opt_m_map = compute_optimizer_target_weights(ret_b_df, tuple(m_bt), tuple(m_yt), b_clicked_opt, rfr_annual=rfr_annual)
+                st.session_state["batch_model_df_state"] = pd.DataFrame([
+                    {"Ticker": k, "Target_Weight_Pct": v} for k, v in opt_m_map.items()
+                ])
+                st.session_state["batch_active_optimizer"] = b_clicked_opt
+                st.session_state.pop("batch_model_targets", None)
+                st.rerun()
+
+            if st.session_state.get("batch_active_optimizer"):
+                b_opt_lbl = OPTIMIZER_LABELS.get(st.session_state["batch_active_optimizer"], st.session_state["batch_active_optimizer"])
+                st.markdown(
+                    f"""<div class="opt-badge">
+                        📌 Active Model Strategy Optimizer: <b>{b_opt_lbl}</b> (Applied across Cohort Accounts via <code>quant_risk_kit</code>)
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+
+            b2_c1, b2_c2, b2_c3 = st.columns([1.2, 1.4, 1.4])
+            with b2_c1:
+                b_liquid_buf_pct = st.number_input("Target Liquid Cash Buffer (%)", min_value=0.0, max_value=25.0, value=4.0, step=0.5, key="batch_liquid_buf")
+            with b2_c2:
+                b_brok_bps = st.slider("Brokerage Rate (bps)", 0, 50, 10, 2, key="batch_brok_bps")
+            with b2_c3:
+                b_stat_on = st.toggle("Include Indian Statutory Charges (STT, Stamp, Exch/SEBI + GST)", value=True, key="batch_stat_on")
+
+        tot_m_pct = sum(raw_model_map.values())
+        equity_deploy_ratio = max(0.0, (100.0 - float(b_liquid_buf_pct)) / 100.0)
+        model_wt_map = {
+            t: ((wt / tot_m_pct) * equity_deploy_ratio if tot_m_pct > 0 else (equity_deploy_ratio / max(len(raw_model_map), 1)))
+            for t, wt in raw_model_map.items()
+        }
+
         cohort_rows = []
         client_detail_map = {}
         for idx_c, (_, crow) in enumerate(edited_batch_df.iterrows()):
@@ -2433,12 +2451,30 @@ elif st.session_state["page"] == "analytics":
             cname = str(crow.get("Client_Name", cid)).strip()
             rtier = str(crow.get("Risk_Tier", "Moderate")).strip()
             cash_v = float(crow.get("Cash", 0.0) or 0.0)
+            c_vol_cap = float(crow.get("Mandate_Vol_Cap", 24.0) or 24.0)
+            c_stk_cap = float(crow.get("Max_Stock_Cap", 18.0) or 18.0)
             h_d = parsed_client_holdings[idx_c]
+
             curr_vals_c = np.array([h_d.get(t, 0.0) * latest_px_map.get(t, 0.0) for t in valid_b_bt], dtype=float)
             eq_v = float(curr_vals_c.sum())
             tot_v = eq_v + cash_v
             c_wts_c = (curr_vals_c / tot_v) if tot_v > 0 else np.zeros(len(valid_b_bt))
-            p_wts_c = np.array([model_wt_map.get(t, 0.0) * 0.96 for t in valid_b_bt], dtype=float)  # leave 4% liquid buffer
+            p_wts_c = np.array([model_wt_map.get(t, 0.0) for t in valid_b_bt], dtype=float)
+
+            prop_vals_c = p_wts_c * tot_v
+            notional_c = prop_vals_c - curr_vals_c
+            fric_list_c = [
+                compute_indian_statutory_friction(
+                    "BUY" if notional_c[j] > 1.0 else ("SELL" if notional_c[j] < -1.0 else "HOLD"),
+                    notional_c[j],
+                    brokerage_bps=b_brok_bps,
+                    enabled=b_stat_on,
+                )
+                for j in range(len(valid_b_bt))
+            ]
+            tot_fric_c = sum(f["total"] for f in fric_list_c)
+            turn_pct_c = (float(np.abs(notional_c).sum()) / tot_v * 100.0) if tot_v > 0 else 0.0
+
             max_drift_pct = float(np.max(np.abs(c_wts_c - p_wts_c)) * 100.0) if len(valid_b_bt) else 0.0
             r_pre_c = ret_b_df.dot(c_wts_c) if c_wts_c.sum() > 0 else ret_b_df.iloc[:, 0] * 0.0
             r_post_c = ret_b_df.dot(p_wts_c) if p_wts_c.sum() > 0 else ret_b_df.iloc[:, 0] * 0.0
@@ -2453,23 +2489,79 @@ elif st.session_state["page"] == "analytics":
                 "Cash (%)": (cash_v / tot_v * 100.0) if tot_v > 0 else 0.0,
                 "Max Drift vs Model (%)": max_drift_pct,
                 "Drift Status": "🔴 DRIFT > 2%" if max_drift_pct > 2.0 else "🟢 Aligned",
+                "Turnover (%)": turn_pct_c,
+                "Est. Charges": tot_fric_c,
                 "Post-Trade Vol (%)": m_post_c["ann_vol"],
                 "Post-Trade CVaR (%)": m_post_c["hist_cvar"],
             })
             client_detail_map[cid] = {
                 "cid": cid, "cname": cname, "rtier": rtier, "tot_v": tot_v, "cash_v": cash_v,
-                "h_d": h_d, "c_wts": c_wts_c, "p_wts": p_wts_c, "r_pre": r_pre_c, "r_post": r_post_c,
+                "c_vol_cap": c_vol_cap, "c_stk_cap": c_stk_cap,
+                "h_d": h_d, "c_wts": c_wts_c, "p_wts": p_wts_c,
+                "curr_vals": curr_vals_c, "prop_vals": prop_vals_c, "notional": notional_c,
+                "fric_list": fric_list_c, "tot_fric": tot_fric_c, "turn_pct": turn_pct_c,
+                "r_pre": r_pre_c, "r_post": r_post_c,
                 "m_pre": m_pre_c, "m_post": m_post_c, "rationale": str(crow.get("Rationale", "") or ""),
             }
 
         cohort_df = pd.DataFrame(cohort_rows)
+
+        # --- TAB 1 (BATCH): COHORT KPIs & INFOGRAPHICS ---
         with tab1:
+            st.markdown("---")
+            st.subheader("📊 Cohort AUM, Strategy Drift & Risk Overview")
+
+            tot_cohort_aum = float(cohort_df["Total AUM"].sum()) if not cohort_df.empty else 0.0
+            drifted_accts = int((cohort_df["Max Drift vs Model (%)"] > 2.0).sum()) if not cohort_df.empty else 0
+            avg_cohort_vol = float(cohort_df["Post-Trade Vol (%)"].mean()) if not cohort_df.empty else 0.0
+            tot_cohort_charges = float(cohort_df["Est. Charges"].sum()) if not cohort_df.empty else 0.0
+
+            ck1, ck2, ck3, ck4 = st.columns(4)
+            ck1.metric("Total Cohort AUM", f"{currency} {tot_cohort_aum:,.0f}", delta=f"{len(cohort_df)} Accounts")
+            ck2.metric("Accounts Drifted (>2%)", f"{drifted_accts} / {len(cohort_df)}", delta="Rebalance Needed" if drifted_accts > 0 else "All Aligned", delta_color="inverse" if drifted_accts > 0 else "normal")
+            ck3.metric("Avg Post-Trade Volatility", f"{avg_cohort_vol:.2f}%", delta="Model Strategy")
+            ck4.metric("Total Cohort Rebalance Charges", f"{currency} {tot_cohort_charges:,.2f}", delta=f"Brok: {b_brok_bps} bps")
+
+            ch_g1, ch_g2 = st.columns(2)
+            with ch_g1:
+                fig_caum = px.bar(
+                    cohort_df,
+                    x="Client_Name",
+                    y="Total AUM",
+                    color="Risk_Tier",
+                    title=f"Cohort AUM Distribution by Client & Risk Tier ({currency})",
+                    color_discrete_sequence=["#1A2B4C", "#2563EB", "#16A34A", "#F59E0B"],
+                )
+                fig_caum.update_layout(height=290, margin=dict(l=10, r=10, t=35, b=10), plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)")
+                st.plotly_chart(fig_caum, use_container_width=True, config=CHART_CONFIG)
+
+            with ch_g2:
+                fig_cdrift = go.Figure()
+                fig_cdrift.add_trace(go.Bar(
+                    x=cohort_df["Client_Name"],
+                    y=cohort_df["Max Drift vs Model (%)"],
+                    marker_color=["#DC2626" if d > 2.0 else "#16A34A" for d in cohort_df["Max Drift vs Model (%)"]],
+                    name="Max Position Drift (%)",
+                ))
+                fig_cdrift.add_hline(y=2.0, line_dash="dash", line_color="#F59E0B", annotation_text="2.0% SEBI Drift Threshold")
+                fig_cdrift.update_layout(
+                    title="Max Position Drift vs. Model Strategy by Account (%)",
+                    height=290,
+                    margin=dict(l=10, r=10, t=35, b=10),
+                    yaxis_title="Max Drift (%)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                )
+                st.plotly_chart(fig_cdrift, use_container_width=True, config=CHART_CONFIG)
+
             st.markdown("### 🚨 Client-Level Drift Monitor (>2% Threshold Flagged)")
             st.dataframe(
                 cohort_df.style.format({
                     "Total AUM": f"{currency} {{:,.0f}}",
                     "Cash (%)": "{:.2f}%",
                     "Max Drift vs Model (%)": "{:.2f}%",
+                    "Turnover (%)": "{:.2f}%",
+                    "Est. Charges": f"{currency} {{:,.2f}}",
                     "Post-Trade Vol (%)": "{:.2f}%",
                     "Post-Trade CVaR (%)": "{:.2f}%",
                 }),
@@ -2480,20 +2572,65 @@ elif st.session_state["page"] == "analytics":
         selected_cid_b = st.selectbox("Select Client Account for Rebalance, Risk & Audit Drill-Down", options=list(client_detail_map.keys()), key="batch_focus_client")
         foc = client_detail_map[selected_cid_b]
 
+        # --- TAB 2 (BATCH): CLIENT DRILL-DOWN WATERFALL, WEIGHT SHIFT & ORDER BASKET ---
         with tab2:
-            st.subheader(f"⚖️ Cohort Rebalance & Order Basket — {foc['cid']} ({foc['cname']})")
-            b_brok_bps = st.slider("Brokerage Rate (bps)", 0, 50, 10, 2, key="batch_brok_bps")
-            b_stat_on = st.toggle("Include Indian Statutory Charges (STT, Stamp Duty, Exch/SEBI + GST)", value=True, key="batch_stat_on")
-            prop_vals_b = foc["p_wts"] * foc["tot_v"]
-            curr_vals_b = foc["c_wts"] * foc["tot_v"]
-            notional_b = prop_vals_b - curr_vals_b
+            st.markdown("---")
+            st.subheader(f"📋 Account Drill-Down: {foc['cid']} ({foc['cname']})")
+
+            b_brok_tot = sum(f["brokerage"] for f in foc["fric_list"])
+            b_stt_tot = sum(f["stt"] for f in foc["fric_list"])
+            b_stamp_gst_tot = sum(f["stamp_duty"] + f["exchange_sebi"] + f["gst"] for f in foc["fric_list"])
+
+            bf1, bf2, bf3, bf4 = st.columns(4)
+            bf1.metric("Account Turnover", f"{foc['turn_pct']:.2f}%", delta=f"{currency} {np.abs(foc['notional']).sum():,.0f}")
+            bf2.metric("Total Statutory + Brok.", f"{currency} {foc['tot_fric']:,.2f}", delta=f"STT: {currency} {b_stt_tot:,.0f}")
+            bf3.metric("Brokerage + Stamp/GST", f"{currency} {b_brok_tot + b_stamp_gst_tot:,.2f}", delta=f"Brok: {b_brok_bps} bps")
+            bf4.metric("Target Liquid Cash", f"{currency} {foc['tot_v'] * (b_liquid_buf_pct / 100.0):,.0f}", delta=f"{b_liquid_buf_pct:.1f}% buffer")
+
+            bwf1, bwf2 = st.columns([1.4, 1.6])
+            with bwf1:
+                fig_bwf = go.Figure(go.Waterfall(
+                    name="Batch Friction",
+                    orientation="v",
+                    measure=["relative", "relative", "relative", "total"],
+                    x=["Brokerage", "STT (0.1%)", "Stamp + Exch/GST", "Total Execution Drag"],
+                    y=[b_brok_tot, b_stt_tot, b_stamp_gst_tot, 0],
+                    connector={"line": {"color": "#1A2B4C"}},
+                    increasing={"marker": {"color": "#DC2626"}},
+                    totals={"marker": {"color": "#1A2B4C"}},
+                ))
+                fig_bwf.update_layout(
+                    title=f"Execution Charges Waterfall — {foc['cid']}",
+                    height=270,
+                    margin=dict(l=10, r=10, t=35, b=10),
+                    yaxis_title=currency,
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                )
+                st.plotly_chart(fig_bwf, use_container_width=True, config=CHART_CONFIG)
+
+            with bwf2:
+                fig_bwt = go.Figure()
+                fig_bwt.add_trace(go.Bar(x=valid_b_bt, y=foc["c_wts"] * 100.0, name="Current Wt (%)", marker_color="#64748B"))
+                fig_bwt.add_trace(go.Bar(x=valid_b_bt, y=foc["p_wts"] * 100.0, name="Model Target Wt (%)", marker_color="#1A2B4C"))
+                fig_bwt.update_layout(
+                    title=f"Pre- vs. Post-Trade Weight Shift (%) — {foc['cid']}",
+                    barmode="group",
+                    height=270,
+                    margin=dict(l=10, r=10, t=35, b=10),
+                    yaxis_title="Weight (%)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                )
+                st.plotly_chart(fig_bwt, use_container_width=True, config=CHART_CONFIG)
+
             b_orders_df = build_broker_execution_csv_df(
                 client_id=foc["cid"],
                 exchange=exchange,
                 tickers=valid_b_bt,
                 live_prices=[latest_px_map[t] for t in valid_b_bt],
                 curr_qtys=[foc["h_d"].get(t, 0.0) for t in valid_b_bt],
-                prop_vals=prop_vals_b,
+                prop_vals=foc["prop_vals"],
                 brokerage_bps=b_brok_bps,
                 statutory_enabled=b_stat_on,
                 starting_cash=foc["cash_v"],
@@ -2507,48 +2644,215 @@ elif st.session_state["page"] == "analytics":
                 key="dl_batch_orders_csv",
             )
 
+        # --- TAB 3 (BATCH): FULL QUANT RISK BRIDGE, BENCHMARK TRAJECTORY, RISK CONTRIBUTION & MONTE CARLO ---
         with tab3:
-            st.subheader(f"🔬 Cohort Quant Risk & Monte Carlo — {foc['cid']} ({foc['cname']})")
+            st.subheader(f"🔬 Cohort Quant Risk Bridge & Monte Carlo — {foc['cid']} ({foc['cname']})")
+
+            b_bm_options = [selected_global_benchmark] + [k for k in index_options_list if k != selected_global_benchmark]
+            b_bm_choice = st.selectbox(
+                "Select Benchmark for Cohort Risk Bridge & Beta/Alpha Comparison",
+                options=b_bm_options,
+                index=0,
+                key="batch_t3_benchmark_select",
+            )
+            b_active_bm_ret, _ = fetch_benchmark_return_series(
+                b_bm_choice,
+                ret_b_df.index[0].strftime("%Y-%m-%d"),
+                ret_b_df.index[-1].strftime("%Y-%m-%d"),
+            )
+            b_post_alpha, b_post_beta = compute_annualized_alpha(foc["r_post"], b_active_bm_ret, rfr_annual=rfr_annual)
+            b_pre_alpha, b_pre_beta = compute_annualized_alpha(foc["r_pre"], b_active_bm_ret, rfr_annual=rfr_annual)
+
+            b_pre_div = compute_risk_and_diversification(ret_b_df, foc["c_wts"], valid_b_bt)
             b_div = compute_risk_and_diversification(ret_b_df, foc["p_wts"], valid_b_bt)
-            b_mc = run_cholesky_monte_carlo(price_b_valid, foc["p_wts"], foc["tot_v"], horizon_days=int(time_horizon_days), n_sims=500, confidence_level=float(confidence_level))
-            bk1, bk2, bk3, bk4 = st.columns(4)
-            bk1.metric("Post-Trade Volatility", f"{foc['m_post']['ann_vol']:.2f}%", delta=f"{foc['m_post']['ann_vol'] - foc['m_pre']['ann_vol']:+.2f}% vs pre", delta_color="inverse")
-            bk2.metric("Sharpe Ratio (erk)", f"{foc['m_post']['sharpe']:.2f}")
-            bk3.metric("Risk Diversification (ENC)", f"{b_div['risk_enc']:.1f}%")
-            bk4.metric("MC Median Value", f"{currency} {b_mc['median_end']:,.0f}", delta=f"Prob. 15% DD: {b_mc['prob_dd_breach']:.1f}%", delta_color="inverse")
+
+            bk1, bk2, bk3, bk4, bk5, bk6 = st.columns(6)
+            bk1.metric("Annualized Vol", f"{foc['m_post']['ann_vol']:.2f}%", delta=f"{foc['m_post']['ann_vol'] - foc['m_pre']['ann_vol']:+.2f}% vs pre", delta_color="inverse")
+            bk2.metric("Sharpe Ratio (erk)", f"{foc['m_post']['sharpe']:.2f}", delta=f"{foc['m_post']['sharpe'] - foc['m_pre']['sharpe']:+.2f} vs pre")
+            bk3.metric("Sortino Ratio", f"{foc['m_post']['sortino']:.2f}", delta=f"{foc['m_post']['sortino'] - foc['m_pre']['sortino']:+.2f} vs pre")
+            bk4.metric(f"Beta vs {b_bm_choice}", f"{b_post_beta:.2f}", delta=f"{b_post_beta - b_pre_beta:+.2f} vs pre", delta_color="off")
+            bk5.metric(f"{time_horizon_days}D Hist CVaR", f"{foc['m_post']['hist_cvar']:.2f}%", delta=f"{foc['m_post']['hist_cvar'] - foc['m_pre']['hist_cvar']:+.2f}% vs pre", delta_color="inverse")
+            bk6.metric("Max Drawdown", f"{foc['m_post']['max_dd']:.2f}%", delta=f"{foc['m_post']['max_dd'] - foc['m_pre']['max_dd']:+.2f}% vs pre", delta_color="inverse")
+
+            bb_c1, bb_c2 = st.columns([1.3, 1.7])
+            with bb_c1:
+                b_bridge_df = pd.DataFrame({
+                    "Metric": ["Ann. Return (%)", "Ann. Volatility (%)", f"{time_horizon_days}D Hist VaR (%)", f"{time_horizon_days}D Hist CVaR (%)", "Max Drawdown (%)"],
+                    "Pre-Trade": [foc["m_pre"]["ann_ret"], foc["m_pre"]["ann_vol"], foc["m_pre"]["hist_var"], foc["m_pre"]["hist_cvar"], foc["m_pre"]["max_dd"]],
+                    "Post-Trade": [foc["m_post"]["ann_ret"], foc["m_post"]["ann_vol"], foc["m_post"]["hist_var"], foc["m_post"]["hist_cvar"], foc["m_post"]["max_dd"]],
+                })
+                fig_bbridge = go.Figure()
+                fig_bbridge.add_trace(go.Bar(x=b_bridge_df["Metric"], y=b_bridge_df["Pre-Trade"], name="Pre-Trade", marker_color="#64748B"))
+                fig_bbridge.add_trace(go.Bar(x=b_bridge_df["Metric"], y=b_bridge_df["Post-Trade"], name="Post-Trade", marker_color="#1A2B4C"))
+                fig_bbridge.update_layout(
+                    title="Pre- vs. Post-Trade Risk & Return Bridge (%)",
+                    barmode="group",
+                    height=310,
+                    margin=dict(l=10, r=10, t=35, b=10),
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                )
+                st.plotly_chart(fig_bbridge, use_container_width=True, config=CHART_CONFIG)
+
+            with bb_c2:
+                aligned_bc = pd.DataFrame({"pre": foc["r_pre"], "post": foc["r_post"], "b": b_active_bm_ret}).dropna() if not b_active_bm_ret.empty else pd.DataFrame({"pre": foc["r_pre"], "post": foc["r_post"]}).dropna()
+                b_pre_cum = ((1.0 + aligned_bc["pre"]).cumprod() - 1.0) * 100.0
+                b_post_cum = ((1.0 + aligned_bc["post"]).cumprod() - 1.0) * 100.0
+                fig_bbm = go.Figure()
+                fig_bbm.add_trace(go.Scatter(x=b_pre_cum.index, y=b_pre_cum.values, mode="lines", name="Pre-Trade Account", line=dict(color="#64748B", width=2)))
+                fig_bbm.add_trace(go.Scatter(x=b_post_cum.index, y=b_post_cum.values, mode="lines", name="Post-Trade Model Account", line=dict(color="#16A34A", width=2.5)))
+                if "b" in aligned_bc.columns:
+                    bm_cum_b = ((1.0 + aligned_bc["b"]).cumprod() - 1.0) * 100.0
+                    fig_bbm.add_trace(go.Scatter(x=bm_cum_b.index, y=bm_cum_b.values, mode="lines", name=f"Benchmark ({b_bm_choice})", line=dict(color="#DC2626", width=2, dash="dash")))
+                fig_bbm.update_layout(
+                    title=f"Cumulative Trajectory vs. {b_bm_choice} (Alpha: {b_post_alpha:+.2f}%)",
+                    height=310,
+                    margin=dict(l=10, r=10, t=35, b=10),
+                    yaxis_title="Cumulative Return (%)",
+                    hovermode="x unified",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                )
+                st.plotly_chart(fig_bbm, use_container_width=True, config=CHART_CONFIG)
+
+            st.markdown("### ⚖️ Risk Contribution vs. Capital Weight Breakdown (`erk.risk_contribution` & `erk.enc`)")
+            brc_1, brc_2 = st.columns([1.7, 1.3])
+            with brc_1:
+                b_rc_df = b_div["table_df"]
+                fig_brc = go.Figure()
+                fig_brc.add_trace(go.Bar(x=b_rc_df["Ticker"], y=b_rc_df["Weight (%)"], name="Capital Weight (%)", marker_color="#2563EB"))
+                fig_brc.add_trace(go.Bar(x=b_rc_df["Ticker"], y=b_rc_df["Risk Contribution (%)"], name="Marginal Risk Contribution (%)", marker_color="#F59E0B"))
+                fig_brc.update_layout(
+                    barmode="group",
+                    height=290,
+                    margin=dict(l=10, r=10, t=25, b=10),
+                    yaxis_title="Share (%)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                )
+                st.plotly_chart(fig_brc, use_container_width=True, config=CHART_CONFIG)
+            with brc_2:
+                be1, be2 = st.columns(2)
+                be1.metric("Capital Weight ENC", f"{b_div['weight_enc']:.1f}%", delta=f"{b_div['weight_enc'] - b_pre_div['weight_enc']:+.1f}% vs pre")
+                be2.metric("Risk Budget ENC", f"{b_div['risk_enc']:.1f}%", delta=f"{b_div['risk_enc'] - b_pre_div['risk_enc']:+.1f}% vs pre")
+                st.dataframe(
+                    b_div["table_df"].style.format({
+                        "Weight (%)": "{:.2f}%",
+                        "Risk Contribution (%)": "{:.2f}%",
+                        "Risk / Cap Ratio": "{:.2f}x",
+                    }),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+            st.markdown("### 🎲 Cholesky Monte Carlo Stress Test (`erk.cholesky_returns`)")
+            bmc_c1, bmc_c2 = st.columns([1.2, 1.2])
+            with bmc_c1:
+                b_mc_sims = st.select_slider("Simulation Paths", options=[250, 500, 1000, 2000], value=500, key="batch_mc_sims")
+            with bmc_c2:
+                b_dd_thresh = st.number_input("Drawdown Breach Alert Threshold (%)", min_value=5.0, max_value=50.0, value=15.0, step=1.0, key="batch_mc_dd")
+
+            b_mc = run_cholesky_monte_carlo(
+                price_b_valid, foc["p_wts"], foc["tot_v"],
+                horizon_days=int(time_horizon_days), n_sims=int(b_mc_sims),
+                confidence_level=float(confidence_level), dd_breach_pct=float(b_dd_thresh),
+            )
+            mk1, mk2, mk3, mk4 = st.columns(4)
+            mk1.metric("Median Projected Value (50th)", f"{currency} {b_mc['median_end']:,.0f}")
+            mk2.metric(f"Tail Value ({int((1-confidence_level)*100)}th Pct)", f"{currency} {b_mc['p5_end']:,.0f}", delta=f"Prob. Loss: {b_mc['prob_loss']:.1f}%", delta_color="inverse")
+            mk3.metric(f"Upside Value ({int(confidence_level*100)}th Pct)", f"{currency} {b_mc['p95_end']:,.0f}")
+            mk4.metric(f"Prob. Breaching {b_dd_thresh:.0f}% Drawdown", f"{b_mc['prob_dd_breach']:.1f}%", delta="IC Stress Metric", delta_color="inverse" if b_mc["prob_dd_breach"] > 15.0 else "normal")
 
             day_ax_b = np.arange(0, b_mc["paths"].shape[0])
             fig_bmc = go.Figure()
-            fig_bmc.add_trace(go.Scatter(x=day_ax_b, y=b_mc["p95"], mode="lines", name="Upside (95th)", line=dict(color="#16A34A", dash="dot")))
-            fig_bmc.add_trace(go.Scatter(x=day_ax_b, y=b_mc["p50"], mode="lines", name="Median (50th)", line=dict(color="#1A2B4C", width=2.5)))
-            fig_bmc.add_trace(go.Scatter(x=day_ax_b, y=b_mc["p5"], mode="lines", name="Tail Stress (5th)", line=dict(color="#DC2626", dash="dash")))
-            fig_bmc.update_layout(height=290, margin=dict(l=10, r=10, t=20, b=10), plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)")
+            for p_idx in range(min(30, b_mc["paths"].shape[1])):
+                fig_bmc.add_trace(go.Scatter(
+                    x=day_ax_b, y=b_mc["paths"][:, p_idx], mode="lines",
+                    line=dict(color="rgba(148, 163, 184, 0.25)", width=1),
+                    showlegend=False, hoverinfo="skip",
+                ))
+            fig_bmc.add_trace(go.Scatter(x=day_ax_b, y=b_mc["p95"], mode="lines", name="Upside (95th)", line=dict(color="#16A34A", dash="dot", width=2.2)))
+            fig_bmc.add_trace(go.Scatter(x=day_ax_b, y=b_mc["p50"], mode="lines", name="Median (50th)", line=dict(color="#1A2B4C", width=2.8)))
+            fig_bmc.add_trace(go.Scatter(x=day_ax_b, y=b_mc["p5"], mode="lines", name="Tail Stress (5th)", line=dict(color="#DC2626", dash="dash", width=2.2)))
+            fig_bmc.update_layout(
+                height=290,
+                margin=dict(l=10, r=10, t=20, b=10),
+                xaxis_title="Forward Trading Days",
+                yaxis_title=f"Projected Account Value ({currency})",
+                hovermode="x unified",
+                plot_bgcolor="rgba(0,0,0,0)",
+                paper_bgcolor="rgba(0,0,0,0)",
+            )
             st.plotly_chart(fig_bmc, use_container_width=True, config=CHART_CONFIG)
 
+        # --- TAB 4 (BATCH): COMPLIANCE GATE BANNER, CAP-TIER INFOGRAPHIC & AUDIT PDF ---
         with tab4:
-            st.subheader(f"🛡️ SEBI Compliance & Cohort Audit Export — {foc['cid']}")
+            st.subheader(f"🛡️ SEBI Compliance & Cohort Audit Export — {foc['cid']} ({foc['cname']})")
             b_rat = st.text_area("Suitability Rationale", value=foc["rationale"], key=f"b_rat_{foc['cid']}")
+
+            b_cap_labels = [classify_market_cap(bt) for bt in valid_b_bt]
+            b_smallcap_wt = float(sum(foc["p_wts"][i] * 100.0 for i, c in enumerate(b_cap_labels) if c == "Small-Cap"))
+            b_midcap_wt = float(sum(foc["p_wts"][i] * 100.0 for i, c in enumerate(b_cap_labels) if c == "Mid-Cap"))
+            b_largecap_wt = float(sum(foc["p_wts"][i] * 100.0 for i, c in enumerate(b_cap_labels) if c == "Large-Cap"))
+            b_cash_wt = max(0.0, (1.0 - float(foc["p_wts"].sum())) * 100.0)
+
+            b_sec_series = pd.Series(foc["p_wts"], index=[ticker_to_sector.get(bt, "Other") for bt in valid_b_bt])
+            b_max_sec = float(b_sec_series.groupby(level=0).sum().max() * 100.0) if not b_sec_series.empty else 0.0
+
             b_gate = evaluate_mandate_gate(
                 post_vol_pct=foc["m_post"]["ann_vol"],
                 post_cvar_pct=foc["m_post"]["hist_cvar"],
                 post_max_dd_pct=foc["m_post"]["max_dd"],
-                max_stock_wt_pct=float(foc["p_wts"].max() * 100.0),
-                max_sector_wt_pct=40.0,
-                smallcap_wt_pct=0.0,
-                cash_wt_pct=4.0,
+                max_stock_wt_pct=float(foc["p_wts"].max() * 100.0) if len(foc["p_wts"]) else 0.0,
+                max_sector_wt_pct=b_max_sec,
+                smallcap_wt_pct=b_smallcap_wt,
+                cash_wt_pct=b_cash_wt,
                 restricted_hits=[],
-                vol_cap_pct=25.0,
+                vol_cap_pct=foc["c_vol_cap"],
                 cvar_cap_pct=18.0,
                 max_dd_cap_pct=22.0,
-                stock_cap_pct=40.0,
+                stock_cap_pct=foc["c_stk_cap"],
                 sector_cap_pct=50.0,
                 smallcap_cap_pct=25.0,
                 min_cash_pct=2.0,
                 max_cash_pct=25.0,
                 rationale_text=b_rat,
-                turnover_pct=float(np.abs(foc["p_wts"] - foc["c_wts"]).sum() * 50.0),
+                turnover_pct=foc["turn_pct"],
             )
-            st.dataframe(b_gate["checks_df"], use_container_width=True, hide_index=True)
+
+            b_strip_cls = "gate-pass" if b_gate["status"] == "Pass" else ("gate-warn" if b_gate["status"] == "Warning" else "gate-breach")
+            b_badge_icon = "🟢 SUITABILITY & MANDATE PASS" if b_gate["status"] == "Pass" else ("🟡 WARNING" if b_gate["status"] == "Warning" else "🔴 MANDATE BREACH")
+            b_issues_txt = " | ".join(b_gate["breaches"] + b_gate["warnings"]) if (b_gate["breaches"] or b_gate["warnings"]) else "All SEBI PMS/RIA cohort guardrails pass."
+
+            st.markdown(
+                f"""<div class="gate-strip {b_strip_cls}">
+                    <b>Cohort Account Verdict: {b_badge_icon}</b> &nbsp;•&nbsp;
+                    <b>Breaches:</b> {len(b_gate['breaches'])} &nbsp;•&nbsp; <b>Warnings:</b> {len(b_gate['warnings'])}<br/>
+                    <span>{b_issues_txt}</span>
+                </div>""",
+                unsafe_allow_html=True,
+            )
+
+            bg_1, bg_2 = st.columns([1.1, 1.9])
+            with bg_1:
+                b_cap_df = pd.DataFrame({
+                    "Segment": ["Large-Cap", "Mid-Cap", "Small-Cap", "Liquid Cash"],
+                    "Allocation (%)": [b_largecap_wt, b_midcap_wt, b_smallcap_wt, b_cash_wt],
+                })
+                fig_bcap = px.bar(
+                    b_cap_df,
+                    x="Segment",
+                    y="Allocation (%)",
+                    color="Segment",
+                    title=f"Market-Cap & Cash Guardrail — {foc['cid']}",
+                    color_discrete_sequence=["#1A2B4C", "#2563EB", "#F59E0B", "#16A34A"],
+                )
+                fig_bcap.update_layout(height=280, showlegend=False, margin=dict(l=10, r=10, t=35, b=10), plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)")
+                st.plotly_chart(fig_bcap, use_container_width=True, config=CHART_CONFIG)
+
+            with bg_2:
+                st.dataframe(b_gate["checks_df"], use_container_width=True, hide_index=True)
+
             b_pdf = build_audit_packet_pdf(
                 entity_type=entity_type,
                 workspace_mode=workspace_mode,
@@ -2557,21 +2861,21 @@ elif st.session_state["page"] == "analytics":
                 client_label=f"{foc['cid']} ({foc['cname']})",
                 reg_no="SEBI-COHORT-AUDIT",
                 officer_or_advisor=entity_type,
-                mandate_limits={"vol_cap": 25.0, "cvar_cap": 18.0, "stock_cap": 40.0, "sector_cap": 50.0, "smallcap_cap": 25.0},
+                mandate_limits={"vol_cap": foc["c_vol_cap"], "cvar_cap": 18.0, "stock_cap": foc["c_stk_cap"], "sector_cap": 50.0, "smallcap_cap": 25.0},
                 diff_summary={
-                    "turnover_pct": float(np.abs(foc["p_wts"] - foc["c_wts"]).sum() * 50.0),
-                    "friction_cost": float(b_orders_df["Total_Charges"].sum()) if not b_orders_df.empty else 0.0,
+                    "turnover_pct": foc["turn_pct"],
+                    "friction_cost": foc["tot_fric"],
                     "tax_impact": 0.0,
-                    "alpha_pct": 0.0,
-                    "benchmark_name": selected_global_benchmark,
+                    "alpha_pct": b_post_alpha,
+                    "benchmark_name": b_bm_choice,
                     "pre_vol": foc["m_pre"]["ann_vol"],
                     "post_vol": foc["m_post"]["ann_vol"],
                     "pre_cvar": foc["m_pre"]["hist_cvar"],
                     "post_cvar": foc["m_post"]["hist_cvar"],
-                    "pre_max_stock": float(foc["c_wts"].max() * 100.0),
-                    "post_max_stock": float(foc["p_wts"].max() * 100.0),
-                    "pre_max_sector": 40.0,
-                    "post_max_sector": 40.0,
+                    "pre_max_stock": float(foc["c_wts"].max() * 100.0) if len(foc["c_wts"]) else 0.0,
+                    "post_max_stock": float(foc["p_wts"].max() * 100.0) if len(foc["p_wts"]) else 0.0,
+                    "pre_max_sector": b_max_sec,
+                    "post_max_sector": b_max_sec,
                 },
                 gate_result=b_gate,
                 rationale_text=b_rat,
