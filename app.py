@@ -1409,7 +1409,7 @@ if st.session_state["page"] == "landing":
 
     _, center_col, _ = st.columns([1, 2.2, 1])
     with center_col:
-        if st.button("🚀 Launch Demo PMS Office", use_container_width=True, key="launch_demo_pms_btn"):
+        if st.button("Launch Demo PMS Office Suite", use_container_width=True, key="launch_demo_pms_btn"):
             navigate_to("analytics", exchange="NSE", use_demo=True)
             st.rerun()
 
