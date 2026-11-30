@@ -1423,7 +1423,7 @@ elif st.session_state["page"] == "analytics":
     st.markdown(
         """
         <style>
-        html { zoom: 98% !important; }
+        html { zoom: 100% !important; }
         .stApp { background-color: #FAF8ED !important; color: #1A2B4C !important; font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
         h1, h2, h3, h4, h5, h6 { color: #1A2B4C !important; font-weight: 700 !important; }
         .stMarkdown p:not([data-testid="stMetricValue"] p), .stCaption { color: #1A2B4C !important; font-weight: 500; }
