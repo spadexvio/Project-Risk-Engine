@@ -1789,9 +1789,9 @@ elif st.session_state["page"] == "analytics":
         step=100000.0 if currency == "INR" else 5000.0,
         format="%.2f",
     )
-    uploaded_file = st.sidebar.file_uploader("Upload Client Holdings CSV (Broker / Custodial Export)", type=["csv"])
-    if uploaded_file is not None:
-        st.session_state["use_demo"] = False
+    uploaded_file = None
+    st.session_state["use_demo"] = True
+    st.sidebar.info("🔒 **Sandbox Mode (No File Upload Needed):** Synthetic PMS/RIA holdings are auto-populated so you can safely toggle regimes, tune caps, and test pre-trade compliance without uploading confidential client CSVs.")
 
     rfr_annual = float(target_return_pct) / 100.0 if target_return_pct > 0 else 0.065
 
@@ -2480,27 +2480,80 @@ elif st.session_state["page"] == "analytics":
         with tab4:
             st.subheader("🛡️ SEBI PMS & RIA Pre-Trade Compliance Controls & Audit Armor")
 
-            profile_defaults = {
-                "Conservative": {"vol": 15.0, "cvar": 10.0, "dd": 12.0, "stk": 12.0, "sec": 30.0, "sc": 10.0},
-                "Moderate": {"vol": 24.0, "cvar": 16.0, "dd": 20.0, "stk": 15.0, "sec": 40.0, "sc": 25.0},
-                "Aggressive": {"vol": 34.0, "cvar": 24.0, "dd": 30.0, "stk": 20.0, "sec": 50.0, "sc": 45.0},
+            # --- 3-STATE SEBI REGULATORY REGIME SELECTOR ---
+            regime_options = [
+                "Current Regime (Active through 31 Mar 2027)",
+                "2027 Transition Preview (Effective 1 Apr 2027)",
+                "Custom Override (Client Mandate)",
+            ]
+            selected_regime = st.radio(
+                "Select Active SEBI Regulatory Regime",
+                options=regime_options,
+                index=0,
+                horizontal=True,
+                key="sebi_regime_selector",
+            )
+            is_custom_regime = selected_regime.startswith("Custom Override")
+            is_2027_regime = selected_regime.startswith("2027 Transition")
+
+            if is_2027_regime:
+                st.info("📌 **2027 Transition Preview Active (Effective 1 Apr 2027):** Stricter forward-looking SEBI (Portfolio Managers) Regulations guardrails applied for readiness testing. Thresholds are locked to the 2027 preset; switch to **Custom Override** to tune manually.")
+            elif is_custom_regime:
+                st.warning("⚙️ **Custom Override Active:** You may freely adjust all concentration, liquidity, and suitability caps below. Please log an override reason code for the audit record.")
+            else:
+                st.success("✅ **Current Regime Active (Through 31 Mar 2027):** Standard in-force SEBI PMS & RIA pre-trade guardrails applied. Switch to **2027 Transition Preview** to compare upcoming changes or **Custom Override** to customize.")
+
+            profile_defaults_current = {
+                "Conservative": {"vol": 15.0, "cvar": 10.0, "dd": 12.0, "stk": 12.0, "sec": 30.0, "sc": 10.0, "min_c": 2.0, "max_c": 25.0},
+                "Moderate": {"vol": 24.0, "cvar": 16.0, "dd": 20.0, "stk": 15.0, "sec": 40.0, "sc": 25.0, "min_c": 2.0, "max_c": 25.0},
+                "Aggressive": {"vol": 34.0, "cvar": 24.0, "dd": 30.0, "stk": 20.0, "sec": 50.0, "sc": 45.0, "min_c": 2.0, "max_c": 25.0},
             }
-            p_def = profile_defaults.get(client_profile_tag, profile_defaults["Moderate"])
+            profile_defaults_2027 = {
+                "Conservative": {"vol": 12.0, "cvar": 8.0, "dd": 10.0, "stk": 10.0, "sec": 25.0, "sc": 5.0, "min_c": 5.0, "max_c": 20.0},
+                "Moderate": {"vol": 20.0, "cvar": 13.0, "dd": 16.0, "stk": 12.0, "sec": 35.0, "sc": 15.0, "min_c": 5.0, "max_c": 20.0},
+                "Aggressive": {"vol": 28.0, "cvar": 20.0, "dd": 25.0, "stk": 15.0, "sec": 40.0, "sc": 30.0, "min_c": 5.0, "max_c": 20.0},
+            }
+            p_def = (profile_defaults_2027 if is_2027_regime else profile_defaults_current).get(
+                client_profile_tag,
+                profile_defaults_2027["Moderate"] if is_2027_regime else profile_defaults_current["Moderate"],
+            )
+
+            # Sync session state when switching regimes or client profiles (unless Custom Override is active)
+            regime_sig = f"{selected_regime}|{client_profile_tag}"
+            if st.session_state.get("_last_regime_sig") != regime_sig:
+                if not is_custom_regime:
+                    st.session_state["lim_stock_cap"] = float(p_def["stk"])
+                    st.session_state["lim_vol_cap"] = float(p_def["vol"])
+                    st.session_state["lim_sector_cap"] = float(p_def["sec"])
+                    st.session_state["lim_cvar_cap"] = float(p_def["cvar"])
+                    st.session_state["lim_smallcap_cap"] = float(p_def["sc"])
+                    st.session_state["lim_dd_cap"] = float(p_def["dd"])
+                    st.session_state["lim_min_cash"] = float(p_def["min_c"])
+                    st.session_state["lim_max_cash"] = float(p_def["max_c"])
+                st.session_state["_last_regime_sig"] = regime_sig
 
             st.markdown("#### 1️⃣ Mandate Constraints, Market-Cap Guardrails & Restricted Watchlist")
             mc1, mc2, mc3, mc4 = st.columns(4)
             with mc1:
-                stock_cap_pct = st.number_input("Single-Stock Concentration Cap (%)", min_value=2.0, max_value=100.0, value=p_def["stk"], step=1.0, key="lim_stock_cap")
-                vol_cap_pct = st.number_input("Suitability Max Volatility (% p.a.)", min_value=5.0, max_value=80.0, value=p_def["vol"], step=1.0, key="lim_vol_cap")
+                stock_cap_pct = st.number_input("Single-Stock Concentration Cap (%)", min_value=2.0, max_value=100.0, value=float(p_def["stk"]), step=1.0, disabled=not is_custom_regime, key="lim_stock_cap")
+                vol_cap_pct = st.number_input("Suitability Max Volatility (% p.a.)", min_value=5.0, max_value=80.0, value=float(p_def["vol"]), step=1.0, disabled=not is_custom_regime, key="lim_vol_cap")
             with mc2:
-                sector_cap_pct = st.number_input("Sector Exposure Cap (%)", min_value=5.0, max_value=100.0, value=p_def["sec"], step=1.0, key="lim_sector_cap")
-                cvar_cap_pct = st.number_input("Suitability Max CVaR (% Horizon)", min_value=1.0, max_value=60.0, value=p_def["cvar"], step=1.0, key="lim_cvar_cap")
+                sector_cap_pct = st.number_input("Sector Exposure Cap (%)", min_value=5.0, max_value=100.0, value=float(p_def["sec"]), step=1.0, disabled=not is_custom_regime, key="lim_sector_cap")
+                cvar_cap_pct = st.number_input("Suitability Max CVaR (% Horizon)", min_value=1.0, max_value=60.0, value=float(p_def["cvar"]), step=1.0, disabled=not is_custom_regime, key="lim_cvar_cap")
             with mc3:
-                smallcap_cap_pct = st.number_input("Max Small-Cap Tilt (%)", min_value=0.0, max_value=100.0, value=p_def["sc"], step=2.0, key="lim_smallcap_cap")
-                max_dd_cap_pct = st.number_input("Suitability Max Drawdown Cap (%)", min_value=5.0, max_value=80.0, value=p_def["dd"], step=1.0, key="lim_dd_cap")
+                smallcap_cap_pct = st.number_input("Max Small-Cap Tilt (%)", min_value=0.0, max_value=100.0, value=float(p_def["sc"]), step=2.0, disabled=not is_custom_regime, key="lim_smallcap_cap")
+                max_dd_cap_pct = st.number_input("Suitability Max Drawdown Cap (%)", min_value=5.0, max_value=80.0, value=float(p_def["dd"]), step=1.0, disabled=not is_custom_regime, key="lim_dd_cap")
             with mc4:
-                min_cash_pct = st.number_input("Liquid Cash Floor (%)", min_value=0.0, max_value=50.0, value=2.0, step=0.5, key="lim_min_cash")
-                max_cash_pct = st.number_input("Idle Cash Ceiling (%)", min_value=5.0, max_value=100.0, value=25.0, step=1.0, key="lim_max_cash")
+                min_cash_pct = st.number_input("Liquid Cash Floor (%)", min_value=0.0, max_value=50.0, value=float(p_def["min_c"]), step=0.5, disabled=not is_custom_regime, key="lim_min_cash")
+                max_cash_pct = st.number_input("Idle Cash Ceiling (%)", min_value=5.0, max_value=100.0, value=float(p_def["max_c"]), step=1.0, disabled=not is_custom_regime, key="lim_max_cash")
+
+            custom_override_reason = ""
+            if is_custom_regime:
+                custom_override_reason = st.text_input(
+                    "Override Reason Code / Approver Note (Required for Custom Mandate Audit)",
+                    value="CLIENT-MANDATE-OVERRIDE-01 (Principal Officer Sandbox Review)",
+                    key="sc_custom_override_reason",
+                )
 
             restricted_input = st.text_input(
                 "Restricted / Associate / Promoter Watchlist Tickers (comma-separated)",
@@ -2667,7 +2720,7 @@ elif st.session_state["page"] == "analytics":
                 exchange=exchange,
                 currency=currency,
                 client_label=f"{client_id_tag} ({client_profile_tag})",
-                reg_no="DEMO / SAMPLE (SEBI Reg. Pending)",
+                reg_no=f"SANDBOX / NON-BINDING | {selected_regime}",
                 officer_or_advisor=entity_type,
                 mandate_limits=mandate_limits,
                 diff_summary=diff_summary_payload,
@@ -2735,8 +2788,8 @@ elif st.session_state["page"] == "analytics":
                 )
             with b_col2:
                 st.write("**Client Cohort Accounts (Upload Batch CSV or Edit Rows)**")
-                batch_csv = st.file_uploader("Upload Cohort CSV", type=["csv"], key="batch_csv_uploader")
-                batch_df = pd.read_csv(batch_csv) if batch_csv is not None else get_default_batch_df(current_cfg)
+                st.caption("🔒 Sandbox Cohort Mode: Pre-loaded synthetic multi-client book (no CSV upload required).")
+                batch_df = get_default_batch_df(current_cfg)
                 edited_batch_df = st.data_editor(batch_df, num_rows="dynamic", use_container_width=True, hide_index=True, key="batch_clients_editor")
 
         m_clean = model_target_df[model_target_df["Ticker"].astype(str).str.strip() != ""].copy()
