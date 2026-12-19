@@ -3578,9 +3578,93 @@ elif st.session_state["page"] == "analytics":
             )
             st.plotly_chart(fig_bmc, use_container_width=True, config=CHART_CONFIG)
 
-        # --- TAB 4 (BATCH): COMPLIANCE GATE BANNER, CAP-TIER INFOGRAPHIC & TABULAR AUDIT PDF ---
+        # --- TAB 4 (BATCH): 3-STATE REGIME SELECTOR, COMPLIANCE GATE BANNER, CAP-TIER INFOGRAPHIC & TABULAR AUDIT PDF ---
         with tab4:
             st.subheader(f"🛡️ SEBI Compliance & Cohort Audit Export — {foc['cid']} ({foc['cname']})")
+
+            # --- 3-STATE SEBI REGULATORY REGIME SELECTOR (BATCH COHORT) ---
+            b_regime_options = [
+                "Current Regime (Active through 31 Mar 2027)",
+                "2027 Transition Preview (Effective 1 Apr 2027)",
+                "Custom Override (Client Mandate)",
+            ]
+            b_selected_regime = st.radio(
+                "Select Active SEBI Regulatory Regime",
+                options=b_regime_options,
+                index=0,
+                horizontal=True,
+                key="batch_sebi_regime_selector",
+            )
+            b_is_custom_regime = b_selected_regime.startswith("Custom Override")
+            b_is_2027_regime = b_selected_regime.startswith("2027 Transition")
+
+            if b_is_2027_regime:
+                st.info("📌 **2027 Transition Preview Active (Effective 1 Apr 2027):** Stricter forward-looking SEBI (Portfolio Managers) Regulations guardrails applied across cohort accounts for readiness testing. Thresholds are synced to each client's Risk_Tier.")
+            elif b_is_custom_regime:
+                st.warning("⚙️ **Custom Override Active:** You may freely adjust all concentration, liquidity, and suitability caps below for this cohort account. Please log an override reason code for the audit record.")
+            else:
+                st.success("✅ **Current Regime Active (Through 31 Mar 2027):** Standard in-force SEBI PMS & RIA pre-trade guardrails synced to each client's Risk_Tier.")
+
+            b_profile_defaults_current = {
+                "Conservative": {"vol": 15.0, "cvar": 10.0, "dd": 12.0, "stk": 12.0, "sec": 30.0, "sc": 10.0, "min_c": 2.0, "max_c": 25.0},
+                "Moderate": {"vol": 24.0, "cvar": 16.0, "dd": 20.0, "stk": 15.0, "sec": 40.0, "sc": 25.0, "min_c": 2.0, "max_c": 25.0},
+                "Aggressive": {"vol": 34.0, "cvar": 24.0, "dd": 30.0, "stk": 20.0, "sec": 50.0, "sc": 45.0, "min_c": 2.0, "max_c": 25.0},
+            }
+            b_profile_defaults_2027 = {
+                "Conservative": {"vol": 12.0, "cvar": 8.0, "dd": 10.0, "stk": 10.0, "sec": 25.0, "sc": 5.0, "min_c": 5.0, "max_c": 20.0},
+                "Moderate": {"vol": 20.0, "cvar": 13.0, "dd": 16.0, "stk": 12.0, "sec": 35.0, "sc": 15.0, "min_c": 5.0, "max_c": 20.0},
+                "Aggressive": {"vol": 28.0, "cvar": 20.0, "dd": 25.0, "stk": 15.0, "sec": 40.0, "sc": 30.0, "min_c": 5.0, "max_c": 20.0},
+            }
+            b_p_def = (b_profile_defaults_2027 if b_is_2027_regime else b_profile_defaults_current).get(
+                foc["rtier"],
+                b_profile_defaults_2027["Moderate"] if b_is_2027_regime else b_profile_defaults_current["Moderate"],
+            )
+
+            # Sync session state when switching regimes or focused client risk tier (unless Custom Override is active)
+            b_regime_sig = f"{b_selected_regime}|{foc['cid']}|{foc['rtier']}"
+            if st.session_state.get("_b_last_regime_sig") != b_regime_sig:
+                if not b_is_custom_regime:
+                    st.session_state["b_lim_stock_cap"] = float(b_p_def["stk"])
+                    st.session_state["b_lim_vol_cap"] = float(b_p_def["vol"])
+                    st.session_state["b_lim_sector_cap"] = float(b_p_def["sec"])
+                    st.session_state["b_lim_cvar_cap"] = float(b_p_def["cvar"])
+                    st.session_state["b_lim_smallcap_cap"] = float(b_p_def["sc"])
+                    st.session_state["b_lim_dd_cap"] = float(b_p_def["dd"])
+                    st.session_state["b_lim_min_cash"] = float(b_p_def["min_c"])
+                    st.session_state["b_lim_max_cash"] = float(b_p_def["max_c"])
+                st.session_state["_b_last_regime_sig"] = b_regime_sig
+
+            st.markdown("#### 1️⃣ Mandate Constraints, Market-Cap Guardrails & Restricted Watchlist")
+            bmc1, bmc2, bmc3, bmc4 = st.columns(4)
+            with bmc1:
+                b_stock_cap_pct = st.number_input("Single-Stock Concentration Cap (%)", min_value=2.0, max_value=100.0, value=float(b_p_def["stk"]), step=1.0, disabled=not b_is_custom_regime, key="b_lim_stock_cap")
+                b_vol_cap_pct = st.number_input("Suitability Max Volatility (% p.a.)", min_value=5.0, max_value=80.0, value=float(b_p_def["vol"]), step=1.0, disabled=not b_is_custom_regime, key="b_lim_vol_cap")
+            with bmc2:
+                b_sector_cap_pct = st.number_input("Sector Exposure Cap (%)", min_value=5.0, max_value=100.0, value=float(b_p_def["sec"]), step=1.0, disabled=not b_is_custom_regime, key="b_lim_sector_cap")
+                b_cvar_cap_pct = st.number_input("Suitability Max CVaR (% Horizon)", min_value=1.0, max_value=60.0, value=float(b_p_def["cvar"]), step=1.0, disabled=not b_is_custom_regime, key="b_lim_cvar_cap")
+            with bmc3:
+                b_smallcap_cap_pct = st.number_input("Max Small-Cap Tilt (%)", min_value=0.0, max_value=100.0, value=float(b_p_def["sc"]), step=2.0, disabled=not b_is_custom_regime, key="b_lim_smallcap_cap")
+                b_max_dd_cap_pct = st.number_input("Suitability Max Drawdown Cap (%)", min_value=5.0, max_value=80.0, value=float(b_p_def["dd"]), step=1.0, disabled=not b_is_custom_regime, key="b_lim_dd_cap")
+            with bmc4:
+                b_min_cash_pct = st.number_input("Liquid Cash Floor (%)", min_value=0.0, max_value=50.0, value=float(b_p_def["min_c"]), step=0.5, disabled=not b_is_custom_regime, key="b_lim_min_cash")
+                b_max_cash_pct = st.number_input("Idle Cash Ceiling (%)", min_value=5.0, max_value=100.0, value=float(b_p_def["max_c"]), step=1.0, disabled=not b_is_custom_regime, key="b_lim_max_cash")
+
+            b_custom_override_reason = ""
+            if b_is_custom_regime:
+                b_custom_override_reason = st.text_input(
+                    "Override Reason Code / Approver Note (Required for Custom Mandate Audit)",
+                    value=f"COHORT-MANDATE-OVERRIDE-{foc['cid']} (Principal Officer Sandbox Review)",
+                    key="b_custom_override_reason",
+                )
+
+            b_restricted_input = st.text_input(
+                "Restricted / Associate / Promoter Watchlist Tickers (comma-separated)",
+                value=", ".join(DEFAULT_RESTRICTED_LIST),
+                key="b_restricted_watchlist_input",
+            )
+            b_restricted_set = {x.strip().upper().replace(".NS", "").replace(".BO", "") for x in b_restricted_input.split(",") if x.strip()}
+            b_restricted_hits = [bt for i, bt in enumerate(valid_b_bt) if bt in b_restricted_set and foc["p_wts"][i] > 1e-6]
+
             b_rat = st.text_area("Suitability Rationale", value=foc["rationale"], key=f"b_rat_{foc['cid']}")
 
             b_cap_labels = [classify_market_cap(bt) for bt in valid_b_bt]
@@ -3600,15 +3684,15 @@ elif st.session_state["page"] == "analytics":
                 max_sector_wt_pct=b_max_sec,
                 smallcap_wt_pct=b_smallcap_wt,
                 cash_wt_pct=b_cash_wt,
-                restricted_hits=[],
-                vol_cap_pct=foc["c_vol_cap"],
-                cvar_cap_pct=18.0,
-                max_dd_cap_pct=22.0,
-                stock_cap_pct=foc["c_stk_cap"],
-                sector_cap_pct=50.0,
-                smallcap_cap_pct=25.0,
-                min_cash_pct=2.0,
-                max_cash_pct=25.0,
+                restricted_hits=b_restricted_hits,
+                vol_cap_pct=b_vol_cap_pct,
+                cvar_cap_pct=b_cvar_cap_pct,
+                max_dd_cap_pct=b_max_dd_cap_pct,
+                stock_cap_pct=b_stock_cap_pct,
+                sector_cap_pct=b_sector_cap_pct,
+                smallcap_cap_pct=b_smallcap_cap_pct,
+                min_cash_pct=b_min_cash_pct,
+                max_cash_pct=b_max_cash_pct,
                 rationale_text=b_rat,
                 turnover_pct=foc["turn_pct"],
             )
@@ -3664,10 +3748,16 @@ elif st.session_state["page"] == "analytics":
                 workspace_mode=workspace_mode,
                 exchange=exchange,
                 currency=currency,
-                client_label=f"{foc['cid']} ({foc['cname']})",
-                reg_no="DEMO / SAMPLE (SEBI Cohort Audit)",
+                client_label=f"{foc['cid']} ({foc['cname']} - {foc['rtier']})",
+                reg_no=f"SANDBOX / NON-BINDING | {b_selected_regime}",
                 officer_or_advisor=entity_type,
-                mandate_limits={"vol_cap": foc["c_vol_cap"], "cvar_cap": 18.0, "stock_cap": foc["c_stk_cap"], "sector_cap": 50.0, "smallcap_cap": 25.0},
+                mandate_limits={
+                    "vol_cap": float(b_vol_cap_pct),
+                    "cvar_cap": float(b_cvar_cap_pct),
+                    "stock_cap": float(b_stock_cap_pct),
+                    "sector_cap": float(b_sector_cap_pct),
+                    "smallcap_cap": float(b_smallcap_cap_pct),
+                },
                 diff_summary={
                     "turnover_pct": foc["turn_pct"],
                     "friction_cost": foc["tot_fric"],
