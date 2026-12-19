@@ -192,7 +192,7 @@ def _extract_yf_close_robust(raw_df, requested_tickers):
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def fetch_close_prices_cached(tickers_tuple, start_str=None, end_str=None, period=None, interval="1d", skip_missing_fallback=False):
+def fetch_close_prices_cached(tickers_tuple, start_str=None, end_str=None, period=None, interval="1d"):
     """Fetches & caches clean Close price DataFrames with single-ticker fallback if batch download fails."""
     tickers_list = [str(t).strip() for t in tickers_tuple if str(t).strip()]
     if not tickers_list:
@@ -209,7 +209,7 @@ def fetch_close_prices_cached(tickers_tuple, start_str=None, end_str=None, perio
         close_df = pd.DataFrame()
 
     missing = [t for t in tickers_list if t not in close_df.columns]
-    if missing and not skip_missing_fallback:
+    if missing:
         recovered = {}
         for t_sym in missing:
             try:
@@ -1482,14 +1482,14 @@ elif st.session_state["page"] == "analytics":
         }
         div.stTextArea textarea, div.stTextInput input { color: #1A2B4C !important; -webkit-text-fill-color: #1A2B4C !important; }
 
-        div.stButton > button, div.stDownloadButton > button, section[data-testid="stSidebar"] div.stButton > button, div.stFormSubmitButton button, section[data-testid="stSidebar"] div.stFormSubmitButton button, section[data-testid="stSidebar"] div.stFormSubmitButton button * {
+        div.stButton > button, div.stDownloadButton > button, section[data-testid="stSidebar"] div.stButton > button, div.stFormSubmitButton button {
             background-color: #FAFAED !important; color: #1A2B4C !important; -webkit-text-fill-color: #1A2B4C !important;
             border: 1px solid #1A2B4C !important; border-radius: 8px !important; font-weight: 700 !important;
         }
         div.stButton > button[kind="primary"], div.stDownloadButton > button[kind="primary"] {
             color: #FAFAED !important; -webkit-text-fill-color: #FAFAED !important; background-color: #1A2B4C !important;
         }
-        div.stButton > button:hover, div.stFormSubmitButton button:hover, section[data-testid="stSidebar"] div.stFormSubmitButton button:hover, section[data-testid="stSidebar"] div.stFormSubmitButton button:hover * {
+        div.stButton > button:hover, div.stFormSubmitButton button:hover {
             background-color: #1A2B4C !important; color: #FAFAED !important; -webkit-text-fill-color: #FAFAED !important; border-color: #FAFAED !important;
         }
 
@@ -1792,35 +1792,7 @@ elif st.session_state["page"] == "analytics":
     uploaded_file = None
     st.session_state["use_demo"] = True
     st.sidebar.info("🔒 **Sandbox Mode (No File Upload Needed):** Synthetic PMS/RIA holdings are auto-populated so you can safely toggle regimes, tune caps, and test pre-trade compliance without uploading confidential client CSVs.")
-    # Sidebar Feedback Form
-    with st.sidebar:
-        st.markdown("---")
-        st.subheader("💬 Feedback & Feature Request")
-        with st.form("feedback_form", clear_on_submit=True):
-            user_email = st.text_input("Your Email (optional)")
-            feedback_type = st.selectbox("Feedback Type", ["Bug Report", "Feature Request", "General Feedback"])
-            user_message = st.text_area("Your Message / Suggestion")
-            submitted = st.form_submit_button("Submit Feedback")
-        if submitted:
-            if user_message.strip():
-                try:
-                    scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
-                    creds_dict = dict(st.secrets["gcp_service_account"])
-                    creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
-                    client = gspread.authorize(creds)
-                    sheet = client.open("FolioLyn User Feedback").sheet1
-                    sheet.append_row([
-                        pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        user_email if user_email else "Anonymous",
-                        feedback_type,
-                        exchange,
-                        user_message,
-                    ])
-                    st.success("Thank you! Your feedback has been recorded.")
-                except Exception as e:
-                    st.error(f"Failed to record feedback: {e}")
-            else:
-                st.warning("Please enter a message before submitting.")
+
     rfr_annual = float(target_return_pct) / 100.0 if target_return_pct > 0 else 0.065
 
     primary_lots_df, has_cost_col = parse_uploaded_portfolio(uploaded_file, exchange, is_demo=st.session_state.get("use_demo", True))
@@ -3791,7 +3763,6 @@ elif st.session_state["page"] == "analytics":
                 start_str=s_dt.strftime("%Y-%m-%d"),
                 end_str=e_dt.strftime("%Y-%m-%d"),
                 interval="1d",
-                skip_missing_fallback=True,
             )
             sec_rets = {}
             stk_rets = {}
@@ -3852,7 +3823,7 @@ elif st.session_state["page"] == "analytics":
             for stk, ret in stock_returns_dict.items()
         ]
         stock_perf_df = pd.DataFrame(stock_perf_list).sort_values(by="Return (%)", ascending=False) if stock_perf_list else pd.DataFrame(columns=["Ticker", "Sector", "Return (%)"])
-        stock_perf_df["Ticker"] = stock_perf_df["Ticker"].str.replace(r"\.(NS)$", "", regex=True)
+        stock_perf_df["Ticker"] = stock_perf_df["Ticker"].str.replace(r"\.(NS|BO|L|JO|DE|PA|AS|MI|MC)$", "", regex=True)
 
         st_col1, st_col2 = st.columns(2, gap="large")
         with st_col1:
@@ -3887,7 +3858,7 @@ elif st.session_state["page"] == "analytics":
             for raw_s in drill_raw_stocks:
                 ns_s = ensure_ns_suffix(raw_s, "NSE") if exchange in ["NSE", "BSE"] else raw_s
                 if ns_s in stock_returns_dict:
-                    clean_s = re.sub(r"\.(NS)$", "", ns_s)
+                    clean_s = re.sub(r"\.(NS|BO|L|JO|DE|PA|AS|MI|MC)$", "", ns_s)
                     drill_rows.append({"Ticker": clean_s, "Return (%)": float(stock_returns_dict[ns_s])})
 
             if drill_rows:
@@ -3909,5 +3880,32 @@ elif st.session_state["page"] == "analytics":
                     fig_drill.update_layout(dragmode=False, yaxis_title="Ticker", xaxis_title="Return (%)")
                     st.plotly_chart(fig_drill, use_container_width=True, config=CHART_CONFIG)
 
-    
-    #             st.warning("Please enter a message before submitting.")
+    # Sidebar Feedback Form
+    with st.sidebar:
+        st.markdown("---")
+        st.subheader("💬 Feedback & Feature Request")
+        with st.form("feedback_form", clear_on_submit=True):
+            user_email = st.text_input("Your Email (optional)")
+            feedback_type = st.selectbox("Feedback Type", ["Bug Report", "Feature Request", "General Feedback"])
+            user_message = st.text_area("Your Message / Suggestion")
+            submitted = st.form_submit_button("Submit Feedback")
+        if submitted:
+            if user_message.strip():
+                try:
+                    scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
+                    creds_dict = dict(st.secrets["gcp_service_account"])
+                    creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
+                    client = gspread.authorize(creds)
+                    sheet = client.open("FolioLyn User Feedback").sheet1
+                    sheet.append_row([
+                        pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        user_email if user_email else "Anonymous",
+                        feedback_type,
+                        exchange,
+                        user_message,
+                    ])
+                    st.success("Thank you! Your feedback has been recorded.")
+                except Exception as e:
+                    st.error(f"Failed to record feedback: {e}")
+            else:
+                st.warning("Please enter a message before submitting.")
