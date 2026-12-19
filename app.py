@@ -55,15 +55,15 @@ OPTIMIZER_LABELS = {
     "ERC": "Equal Risk Contribution (ERC)",
 }
 
-# Comprehensive NSE & BSE Indices Catalog (using verified Yahoo / .NS symbols)
+# NSE Indices & Verified .NS ETF Catalog (No .BO tickers for fast, reliable feeds)
 INDEX_CATALOG = {
     # NSE Broad Indices
     "Nifty 50": {"candidates": ["^NSEI", "NIFTYBEES.NS"], "group": "NSE Broad"},
-    "Nifty Next 50": {"candidates": ["^NSMIDCP", "JUNIORBEES.NS", "NIFTYNEXT50.NS"], "group": "NSE Broad"},
-    "Nifty 100": {"candidates": ["^CNX100", "NIFTY100.NS", "NIFTYBEES.NS"], "group": "NSE Broad"},
-    "Nifty 500": {"candidates": ["^CRSLDX", "NIFTY500.NS", "NIFTYBEES.NS"], "group": "NSE Broad"},
-    "Nifty Midcap 150": {"candidates": ["MID150BEES.NS", "^NSEMDCP50", "^NSMIDCP"], "group": "NSE Broad"},
-    "Nifty Smallcap 250": {"candidates": ["HDFCSML250.NS", "^CNXSC", "SMALLCAP.NS"], "group": "NSE Broad"},
+    "Nifty Next 50": {"candidates": ["JUNIORBEES.NS", "^NSMIDCP"], "group": "NSE Broad"},
+    "Nifty 100": {"candidates": ["^CNX100", "NIFTYBEES.NS"], "group": "NSE Broad"},
+    "Nifty 500": {"candidates": ["^CRSLDX", "NIFTYBEES.NS"], "group": "NSE Broad"},
+    "Nifty Midcap 150": {"candidates": ["MID150BEES.NS", "^NSEMDCP50"], "group": "NSE Broad"},
+    "Nifty Smallcap 250": {"candidates": ["HDFCSML250.NS", "^CNXSC"], "group": "NSE Broad"},
     # NSE Sectoral Indices
     "Nifty Bank": {"candidates": ["^NSEBANK", "BANKBEES.NS"], "group": "NSE Sectoral"},
     "Nifty IT": {"candidates": ["^CNXIT", "ITBEES.NS"], "group": "NSE Sectoral"},
@@ -71,26 +71,11 @@ INDEX_CATALOG = {
     "Nifty Pharma": {"candidates": ["^CNXPHARMA", "PHARMABEES.NS"], "group": "NSE Sectoral"},
     "Nifty FMCG": {"candidates": ["^CNXFMCG", "FMCGIETF.NS"], "group": "NSE Sectoral"},
     "Nifty Realty": {"candidates": ["^CNXREALTY", "REALTY.NS"], "group": "NSE Sectoral"},
-    # BSE Broad Indices
-    "BSE SENSEX": {"candidates": ["^BSESN", "SENSEXIETF.NS"], "group": "BSE Broad"},
-    "BSE 100": {"candidates": ["BSE-100.BO", "^CNX100", "^BSESN"], "group": "BSE Broad"},
-    "BSE 200": {"candidates": ["BSE-200.BO", "^CNX200", "^BSESN"], "group": "BSE Broad"},
-    "BSE 500": {"candidates": ["BSE-500.BO", "^CRSLDX", "^BSESN"], "group": "BSE Broad"},
-    "BSE MidCap": {"candidates": ["BSE-MIDCAP.BO", "MID150BEES.NS", "^BSESN"], "group": "BSE Broad"},
-    "BSE SmallCap": {"candidates": ["BSE-SMLCAP.BO", "HDFCSML250.NS", "^BSESN"], "group": "BSE Broad"},
-    # BSE Sectoral Indices
-    "BSE BANKEX": {"candidates": ["BSE-BANK.BO", "^NSEBANK", "BANKBEES.NS"], "group": "BSE Sectoral"},
-    "BSE Auto": {"candidates": ["BSE-AUTO.BO", "^CNXAUTO", "AUTOBEES.NS"], "group": "BSE Sectoral"},
-    "BSE Healthcare": {"candidates": ["BSE-HC.BO", "^CNXPHARMA", "PHARMABEES.NS"], "group": "BSE Sectoral"},
-    "BSE FMCG": {"candidates": ["BSE-FMCG.BO", "^CNXFMCG", "FMCGIETF.NS"], "group": "BSE Sectoral"},
-    "BSE Capital Goods": {"candidates": ["BSE-CG.BO", "INFRABEES.NS", "^BSESN"], "group": "BSE Sectoral"},
-    "BSE Energy": {"candidates": ["BSE-ENERGY.BO", "^CNXENERGY", "^BSESN"], "group": "BSE Sectoral"},
-    # BSE Thematic Indices
-    "BSE PSU": {"candidates": ["BSE-PSU.BO", "PSUBNKBEES.NS", "^CNXPSE"], "group": "BSE Thematic"},
-    "BSE CPSE": {"candidates": ["CPSEETF.NS", "^CNXPSE", "^BSESN"], "group": "BSE Thematic"},
-    "BSE India Infrastructure": {"candidates": ["INFRABEES.NS", "^CNXINFRA", "^BSESN"], "group": "BSE Thematic"},
-    "BSE India Defence": {"candidates": ["MODEFENCE.NS", "BEL.NS", "HAL.NS"], "group": "BSE Thematic"},
-    "BSE Internet Economy": {"candidates": ["ZOMATO.NS", "NAUKRI.NS", "PAYTM.NS"], "group": "BSE Thematic"},
+    # NSE Thematic ETFs (.NS only)
+    "Nifty PSU Bank": {"candidates": ["PSUBNKBEES.NS"], "group": "NSE Thematic"},
+    "Nifty CPSE": {"candidates": ["CPSEETF.NS"], "group": "NSE Thematic"},
+    "Nifty Infrastructure": {"candidates": ["INFRABEES.NS"], "group": "NSE Thematic"},
+    "Nifty India Defence": {"candidates": ["MODEFENCE.NS"], "group": "NSE Thematic"},
 }
 
 # Market-Cap & Restricted / Associate Universe Classification
@@ -192,7 +177,7 @@ def _extract_yf_close_robust(raw_df, requested_tickers):
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def fetch_close_prices_cached(tickers_tuple, start_str=None, end_str=None, period=None, interval="1d"):
+def fetch_close_prices_cached(tickers_tuple, start_str=None, end_str=None, period=None, interval="1d", do_fallback=True):
     """Fetches & caches clean Close price DataFrames with single-ticker fallback if batch download fails."""
     tickers_list = [str(t).strip() for t in tickers_tuple if str(t).strip()]
     if not tickers_list:
@@ -209,7 +194,7 @@ def fetch_close_prices_cached(tickers_tuple, start_str=None, end_str=None, perio
         close_df = pd.DataFrame()
 
     missing = [t for t in tickers_list if t not in close_df.columns]
-    if missing:
+    if missing and do_fallback:
         recovered = {}
         for t_sym in missing:
             try:
@@ -1482,15 +1467,39 @@ elif st.session_state["page"] == "analytics":
         }
         div.stTextArea textarea, div.stTextInput input { color: #1A2B4C !important; -webkit-text-fill-color: #1A2B4C !important; }
 
-        div.stButton > button, div.stDownloadButton > button, section[data-testid="stSidebar"] div.stButton > button, div.stFormSubmitButton button {
+        div.stButton > button, div.stDownloadButton > button,
+        section[data-testid="stSidebar"] div.stButton > button,
+        section[data-testid="stSidebar"] div.stDownloadButton > button,
+        section[data-testid="stSidebar"] div.stFormSubmitButton > button,
+        div.stFormSubmitButton button {
             background-color: #FAFAED !important; color: #1A2B4C !important; -webkit-text-fill-color: #1A2B4C !important;
             border: 1px solid #1A2B4C !important; border-radius: 8px !important; font-weight: 700 !important;
+        }
+        section[data-testid="stSidebar"] div.stButton > button *,
+        section[data-testid="stSidebar"] div.stDownloadButton > button *,
+        section[data-testid="stSidebar"] div.stFormSubmitButton > button *,
+        section[data-testid="stSidebar"] div.stFormSubmitButton > button p,
+        section[data-testid="stSidebar"] div.stFormSubmitButton > button span,
+        div.stFormSubmitButton button * {
+            color: #1A2B4C !important; -webkit-text-fill-color: #1A2B4C !important;
         }
         div.stButton > button[kind="primary"], div.stDownloadButton > button[kind="primary"] {
             color: #FAFAED !important; -webkit-text-fill-color: #FAFAED !important; background-color: #1A2B4C !important;
         }
-        div.stButton > button:hover, div.stFormSubmitButton button:hover {
+        div.stButton > button:hover,
+        section[data-testid="stSidebar"] div.stButton > button:hover,
+        section[data-testid="stSidebar"] div.stDownloadButton > button:hover,
+        section[data-testid="stSidebar"] div.stFormSubmitButton > button:hover,
+        div.stFormSubmitButton button:hover {
             background-color: #1A2B4C !important; color: #FAFAED !important; -webkit-text-fill-color: #FAFAED !important; border-color: #FAFAED !important;
+        }
+        section[data-testid="stSidebar"] div.stButton > button:hover *,
+        section[data-testid="stSidebar"] div.stDownloadButton > button:hover *,
+        section[data-testid="stSidebar"] div.stFormSubmitButton > button:hover *,
+        section[data-testid="stSidebar"] div.stFormSubmitButton > button:hover p,
+        section[data-testid="stSidebar"] div.stFormSubmitButton > button:hover span,
+        div.stFormSubmitButton button:hover * {
+            color: #FAFAED !important; -webkit-text-fill-color: #FAFAED !important;
         }
 
         div[data-testid="stDataFrame"], div[data-testid="stDataEditor"] {
@@ -1563,10 +1572,10 @@ elif st.session_state["page"] == "analytics":
     # --- 1. TOP HEADER TICKER STRIP (LIVE UP/DOWN INDEXES) ---
     header_idx_items = [
         ("NIFTY 50", ["^NSEI", "NIFTYBEES.NS"]),
-        ("BSE SENSEX", ["^BSESN", "SENSEXIETF.NS"]),
         ("NIFTY BANK", ["^NSEBANK", "BANKBEES.NS"]),
         ("NIFTY IT", ["^CNXIT", "ITBEES.NS"]),
-        ("NIFTY MIDCAP 150", ["MID150BEES.NS", "^NSMIDCP"]),
+        ("NIFTY MIDCAP 150", ["MID150BEES.NS", "^NSEMDCP50"]),
+        ("NIFTY NEXT 50", ["JUNIORBEES.NS", "^NSMIDCP"]),
     ]
     header_syms = tuple(cands[0] for _, cands in header_idx_items)
     hdr_close = fetch_close_prices_cached(header_syms, period="5d", interval="1d")
@@ -1789,9 +1798,46 @@ elif st.session_state["page"] == "analytics":
         step=100000.0 if currency == "INR" else 5000.0,
         format="%.2f",
     )
-    uploaded_file = None
-    st.session_state["use_demo"] = True
     st.sidebar.info("🔒 **Sandbox Mode (No File Upload Needed):** Synthetic PMS/RIA holdings are auto-populated so you can safely toggle regimes, tune caps, and test pre-trade compliance without uploading confidential client CSVs.")
+    uploaded_file = st.sidebar.file_uploader(
+        "Optional: Upload Client Holdings CSV",
+        type=["csv"],
+        help="Optional in Sandbox Mode. Upload a broker/custodial CSV with Ticker, Quantity, Buy Price, and Buy Date to analyze your own book.",
+        key="sidebar_portfolio_csv_uploader",
+    )
+    if uploaded_file is not None:
+        st.session_state["use_demo"] = False
+    else:
+        st.session_state["use_demo"] = True
+
+    # Feedback & Feature Request placed early in the sidebar so it loads immediately
+    st.sidebar.markdown("---")
+    st.sidebar.subheader("💬 Feedback & Feature Request")
+    with st.sidebar.form("feedback_form", clear_on_submit=True):
+        user_email = st.text_input("Your Email (optional)")
+        feedback_type = st.selectbox("Feedback Type", ["Bug Report", "Feature Request", "General Feedback"])
+        user_message = st.text_area("Your Message / Suggestion")
+        submitted = st.form_submit_button("Submit Feedback")
+    if submitted:
+        if user_message.strip():
+            try:
+                scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
+                creds_dict = dict(st.secrets["gcp_service_account"])
+                creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
+                client = gspread.authorize(creds)
+                sheet = client.open("FolioLyn User Feedback").sheet1
+                sheet.append_row([
+                    pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    user_email if user_email else "Anonymous",
+                    feedback_type,
+                    exchange,
+                    user_message,
+                ])
+                st.sidebar.success("Thank you! Your feedback has been recorded.")
+            except Exception as e:
+                st.sidebar.error(f"Failed to record feedback: {e}")
+        else:
+            st.sidebar.warning("Please enter a message before submitting.")
 
     rfr_annual = float(target_return_pct) / 100.0 if target_return_pct > 0 else 0.065
 
@@ -2789,7 +2835,19 @@ elif st.session_state["page"] == "analytics":
             with b_col2:
                 st.write("**Client Cohort Accounts (Upload Batch CSV or Edit Rows)**")
                 st.caption("🔒 Sandbox Cohort Mode: Pre-loaded synthetic multi-client book (no CSV upload required).")
-                batch_df = get_default_batch_df(current_cfg)
+                batch_uploaded_file = st.file_uploader(
+                    "Optional: Upload Batch Cohort CSV",
+                    type=["csv"],
+                    key="batch_cohort_csv_uploader",
+                )
+                if batch_uploaded_file is not None:
+                    try:
+                        batch_df = pd.read_csv(batch_uploaded_file)
+                    except Exception as e:
+                        st.warning(f"Could not read batch CSV ({e}). Using sandbox cohort.")
+                        batch_df = get_default_batch_df(current_cfg)
+                else:
+                    batch_df = get_default_batch_df(current_cfg)
                 edited_batch_df = st.data_editor(batch_df, num_rows="dynamic", use_container_width=True, hide_index=True, key="batch_clients_editor")
 
         m_clean = model_target_df[model_target_df["Ticker"].astype(str).str.strip() != ""].copy()
@@ -3644,7 +3702,7 @@ elif st.session_state["page"] == "analytics":
     # TAB 5: MARKET SCREENER & INDEX COMPARISON (PRESERVED AS TAB #5)
     # ==========================================================================
     with tab5:
-        st.subheader(f"{exchange} Market Screener, Index Comparison & Sector Leaders")
+        st.subheader("NSE (.NS) Market Screener, Index Comparison & Sector Leaders")
         timeframe = st.radio(
             "Choose period:",
             ["1 Month", "3 Months", "6 Months", "1 Year"],
@@ -3654,11 +3712,11 @@ elif st.session_state["page"] == "analytics":
         timeframe_days_map = {"1 Month": 21, "3 Months": 63, "6 Months": 126, "1 Year": 252}
         lookback_days = timeframe_days_map[timeframe]
 
-        st.markdown("### 🌐 Index Comparison (NSE & BSE Broad, Sectoral & Thematic)")
+        st.markdown("### 🌐 NSE Index Comparison (Broad, Sectoral & Thematic)")
         selected_compare_indices = st.multiselect(
-            "Select Indices to Compare",
+            "Select NSE Indices to Compare",
             options=list(INDEX_CATALOG.keys()),
-            default=["Nifty 50", "BSE SENSEX", "Nifty Bank", "Nifty IT", "Nifty Auto", "Nifty Pharma", "BSE BANKEX", "BSE India Defence"],
+            default=["Nifty 50", "Nifty Bank", "Nifty IT", "Nifty Auto", "Nifty Pharma", "Nifty FMCG"],
             key="idx_compare_multiselect",
         )
 
@@ -3669,7 +3727,7 @@ elif st.session_state["page"] == "analytics":
             s_str = s_dt.strftime("%Y-%m-%d")
             e_str = e_dt.strftime("%Y-%m-%d")
             prim_syms = tuple(INDEX_CATALOG[nm]["candidates"][0] for nm in selected_indices_tuple)
-            c_df = fetch_close_prices_cached(prim_syms, start_str=s_str, end_str=e_str, interval="1d")
+            c_df = fetch_close_prices_cached(prim_syms, start_str=s_str, end_str=e_str, interval="1d", do_fallback=False)
             comp_rows = []
             curves = {}
             for nm in selected_indices_tuple:
@@ -3763,6 +3821,7 @@ elif st.session_state["page"] == "analytics":
                 start_str=s_dt.strftime("%Y-%m-%d"),
                 end_str=e_dt.strftime("%Y-%m-%d"),
                 interval="1d",
+                do_fallback=False,
             )
             sec_rets = {}
             stk_rets = {}
@@ -3786,8 +3845,9 @@ elif st.session_state["page"] == "analytics":
                         sec_rets[short_sec_name] = float(np.mean(sec_stock_rets))
             return sec_rets, stk_rets, stk_to_sec
 
+        nse_sector_config = ALL_EXCHANGE_CONFIGS.get("NSE", sector_config)
         sector_returns, stock_returns_dict, stock_to_sector_map = _compute_sector_and_stock_returns_cached(
-            exchange, json.dumps(sector_config, sort_keys=True), lookback_days
+            "NSE", json.dumps(nse_sector_config, sort_keys=True), lookback_days
         )
 
         perf_df = pd.DataFrame(
@@ -3844,7 +3904,7 @@ elif st.session_state["page"] == "analytics":
 
         st.markdown("---")
         st.subheader("🔍 Detailed Sector Drill-Down")
-        sector_choices = list(sector_config.keys())
+        sector_choices = list(nse_sector_config.keys())
         if sector_choices:
             default_sec_idx = sector_choices.index("Nifty IT") if "Nifty IT" in sector_choices else 0
             selected_drill_sector = st.selectbox(
@@ -3853,7 +3913,7 @@ elif st.session_state["page"] == "analytics":
                 index=default_sec_idx,
                 key="detailed_sector_drilldown_select",
             )
-            drill_raw_stocks = sector_config.get(selected_drill_sector, {}).get("stocks", [])
+            drill_raw_stocks = nse_sector_config.get(selected_drill_sector, {}).get("stocks", [])
             drill_rows = []
             for raw_s in drill_raw_stocks:
                 ns_s = ensure_ns_suffix(raw_s, "NSE") if exchange in ["NSE", "BSE"] else raw_s
@@ -3880,32 +3940,4 @@ elif st.session_state["page"] == "analytics":
                     fig_drill.update_layout(dragmode=False, yaxis_title="Ticker", xaxis_title="Return (%)")
                     st.plotly_chart(fig_drill, use_container_width=True, config=CHART_CONFIG)
 
-    # Sidebar Feedback Form
-    with st.sidebar:
-        st.markdown("---")
-        st.subheader("💬 Feedback & Feature Request")
-        with st.form("feedback_form", clear_on_submit=True):
-            user_email = st.text_input("Your Email (optional)")
-            feedback_type = st.selectbox("Feedback Type", ["Bug Report", "Feature Request", "General Feedback"])
-            user_message = st.text_area("Your Message / Suggestion")
-            submitted = st.form_submit_button("Submit Feedback")
-        if submitted:
-            if user_message.strip():
-                try:
-                    scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
-                    creds_dict = dict(st.secrets["gcp_service_account"])
-                    creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
-                    client = gspread.authorize(creds)
-                    sheet = client.open("FolioLyn User Feedback").sheet1
-                    sheet.append_row([
-                        pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        user_email if user_email else "Anonymous",
-                        feedback_type,
-                        exchange,
-                        user_message,
-                    ])
-                    st.success("Thank you! Your feedback has been recorded.")
-                except Exception as e:
-                    st.error(f"Failed to record feedback: {e}")
-            else:
-                st.warning("Please enter a message before submitting.")
+
