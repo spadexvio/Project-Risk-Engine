@@ -3909,32 +3909,5 @@ elif st.session_state["page"] == "analytics":
                     fig_drill.update_layout(dragmode=False, yaxis_title="Ticker", xaxis_title="Return (%)")
                     st.plotly_chart(fig_drill, use_container_width=True, config=CHART_CONFIG)
 
-    # # Sidebar Feedback Form
-    # with st.sidebar:
-    #     st.markdown("---")
-    #     st.subheader("💬 Feedback & Feature Request")
-    #     with st.form("feedback_form", clear_on_submit=True):
-    #         user_email = st.text_input("Your Email (optional)")
-    #         feedback_type = st.selectbox("Feedback Type", ["Bug Report", "Feature Request", "General Feedback"])
-    #         user_message = st.text_area("Your Message / Suggestion")
-    #         submitted = st.form_submit_button("Submit Feedback")
-    #     if submitted:
-    #         if user_message.strip():
-    #             try:
-    #                 scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
-    #                 creds_dict = dict(st.secrets["gcp_service_account"])
-    #                 creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
-    #                 client = gspread.authorize(creds)
-    #                 sheet = client.open("FolioLyn User Feedback").sheet1
-    #                 sheet.append_row([
-    #                     pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
-    #                     user_email if user_email else "Anonymous",
-    #                     feedback_type,
-    #                     exchange,
-    #                     user_message,
-    #                 ])
-    #                 st.success("Thank you! Your feedback has been recorded.")
-    #             except Exception as e:
-    #                 st.error(f"Failed to record feedback: {e}")
-    #         else:
+    
     #             st.warning("Please enter a message before submitting.")
