@@ -192,7 +192,7 @@ def _extract_yf_close_robust(raw_df, requested_tickers):
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def fetch_close_prices_cached(tickers_tuple, start_str=None, end_str=None, period=None, interval="1d"):
+def fetch_close_prices_cached(tickers_tuple, start_str=None, end_str=None, period=None, interval="1d", skip_missing_fallback=False):
     """Fetches & caches clean Close price DataFrames with single-ticker fallback if batch download fails."""
     tickers_list = [str(t).strip() for t in tickers_tuple if str(t).strip()]
     if not tickers_list:
@@ -209,7 +209,7 @@ def fetch_close_prices_cached(tickers_tuple, start_str=None, end_str=None, perio
         close_df = pd.DataFrame()
 
     missing = [t for t in tickers_list if t not in close_df.columns]
-    if missing:
+    if missing and not skip_missing_fallback:
         recovered = {}
         for t_sym in missing:
             try:
@@ -1482,14 +1482,14 @@ elif st.session_state["page"] == "analytics":
         }
         div.stTextArea textarea, div.stTextInput input { color: #1A2B4C !important; -webkit-text-fill-color: #1A2B4C !important; }
 
-        div.stButton > button, div.stDownloadButton > button, section[data-testid="stSidebar"] div.stButton > button, div.stFormSubmitButton button {
+        div.stButton > button, div.stDownloadButton > button, section[data-testid="stSidebar"] div.stButton > button, div.stFormSubmitButton button, section[data-testid="stSidebar"] div.stFormSubmitButton button, section[data-testid="stSidebar"] div.stFormSubmitButton button * {
             background-color: #FAFAED !important; color: #1A2B4C !important; -webkit-text-fill-color: #1A2B4C !important;
             border: 1px solid #1A2B4C !important; border-radius: 8px !important; font-weight: 700 !important;
         }
         div.stButton > button[kind="primary"], div.stDownloadButton > button[kind="primary"] {
             color: #FAFAED !important; -webkit-text-fill-color: #FAFAED !important; background-color: #1A2B4C !important;
         }
-        div.stButton > button:hover, div.stFormSubmitButton button:hover {
+        div.stButton > button:hover, div.stFormSubmitButton button:hover, section[data-testid="stSidebar"] div.stFormSubmitButton button:hover, section[data-testid="stSidebar"] div.stFormSubmitButton button:hover * {
             background-color: #1A2B4C !important; color: #FAFAED !important; -webkit-text-fill-color: #FAFAED !important; border-color: #FAFAED !important;
         }
 
@@ -3763,6 +3763,7 @@ elif st.session_state["page"] == "analytics":
                 start_str=s_dt.strftime("%Y-%m-%d"),
                 end_str=e_dt.strftime("%Y-%m-%d"),
                 interval="1d",
+                skip_missing_fallback=True,
             )
             sec_rets = {}
             stk_rets = {}
